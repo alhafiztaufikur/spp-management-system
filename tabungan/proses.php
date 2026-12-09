@@ -85,7 +85,7 @@ try {
     }
 
     if ($aksi === 'keluar' && $nominal > $saldo) {
-        throw new Exception('Nominal penarikan melebihi saldo tabungan! Saldo: Rp ' . number_format(max($saldo, 0), 0, ',', '.'));
+        throw new Exception('Nominal penarikan melebihi saldo tabungan! Saldo: ' . savings_money($saldo));
     }
 
     // 2) Hitung saldo baru
@@ -133,7 +133,7 @@ try {
     $label = $aksi === 'masuk' ? 'masuk' : 'keluar';
     $_SESSION['flash'] = [
         'type' => 'success',
-        'msg'  => 'Tabungan ' . $label . ' Rp ' . number_format($nominal, 0, ',', '.') . ' berhasil disimpan!'
+        'msg'  => 'Tabungan ' . $label . ' ' . savings_money($nominal) . ' berhasil disimpan!'
     ];
     header('Location: '.savings_entry_return_url($aksi,['student_id'=>$target['student_id']],$entryContext));
     exit;

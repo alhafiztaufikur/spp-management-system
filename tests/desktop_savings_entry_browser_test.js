@@ -10,7 +10,17 @@ const typed=value=>canonical(value).replace('.',',');
 (async()=>{
  const browser=await chromium.launch({channel:'chrome',headless:true}),context=await browser.newContext({viewport:{width:1440,height:1080}}),page=await context.newPage(),errors=[];
  page.on('pageerror',e=>errors.push(e.message));
- const popup=async type=>{const dialog=page.locator('#operation-feedback-dialog');await dialog.waitFor({state:'visible'});assert.equal(await dialog.getAttribute('data-type'),type);assert.equal(await page.locator('#savings-entry-dialog[open]').count(),0);await dialog.getByRole('button',{name:'Mengerti',exact:true}).click();};
+ const popup=async (type,expectedMessage)=>{
+  const dialog=page.locator('#operation-feedback-dialog');
+  await dialog.waitFor({state:'visible'});
+  assert.equal(await dialog.getAttribute('data-type'),type);
+  assert.equal(await page.locator('#savings-entry-dialog[open]').count(),0);
+  if(expectedMessage){
+   const actual=await dialog.locator('#operation-feedback-message').innerText();
+   assert.ok(actual.includes(expectedMessage),'Expected '+expectedMessage+' in '+actual);
+  }
+  await dialog.getByRole('button',{name:'Mengerti',exact:true}).click();
+ };
  try{
   assert.equal((await(await page.request.get(base+'/tests/browser_clone_identity.php')).json()).database,process.env.SPP_DB_NAME);
   await page.goto(base+'/login.php');await page.locator('#username').fill('superadmin');await page.locator('#password').fill(fs.readFileSync(process.env.SPP_TEST_ADMIN_PASSWORD_FILE,'utf8').trim());await Promise.all([page.waitForNavigation(),page.locator('#btn-login').click()]);
@@ -27,7 +37,7 @@ const typed=value=>canonical(value).replace('.',',');
     // Real deposit through the existing controller; all context survives PRG.
     await form.locator('[name=tanggal]').fill('2026-11-01');await form.locator('[name=nominal]').fill('496500,25');await form.locator('[name=keterangan]').fill('Uji setoran desktop.');
     const posted=await form.evaluate(e=>Object.fromEntries(new FormData(e)));posted.nominal='496500.25';
-    await Promise.all([page.waitForNavigation(),form.getByRole('button',{name:'Simpan Setoran',exact:true}).click()]);await popup('success');
+    await Promise.all([page.waitForNavigation(),form.getByRole('button',{name:'Simpan Setoran',exact:true}).click()]);await popup('success',type==='student'?'Rp 496.500,25':null);
     assert.ok(new URL(page.url()).pathname.endsWith('/tabungan/masuk.php'));
     for(const [key,value] of Object.entries(query))assert.equal(new URL(page.url()).searchParams.get(key),String(value));
     assert.equal(await form.locator('[name=tanggal]').inputValue(),'2026-11-01');assert.equal(await form.locator('[name=nominal]').inputValue(),'');assert.equal(await form.locator('[name=keterangan]').inputValue(),'');assert.notEqual(await form.locator('[name=request_key]').inputValue(),oldKey);
@@ -49,9 +59,9 @@ const typed=value=>canonical(value).replace('.',',');
     // Forged overdraft is rejected by the real server and keeps the typed draft/context.
     const fields=await form.evaluate(e=>Object.fromEntries(new FormData(e)));
     const rejected=await page.request.post(base+'/tabungan/proses.php',{form:{...fields,nominal:canonical(expected+1n)},maxRedirects:0});assert.equal(rejected.status(),302);
-    await page.goto(new URL(rejected.headers().location,base+'/tabungan/').href);await popup('error');assert.equal(await amount.getAttribute('aria-invalid'),'true');assert.deepEqual(state()[unit][type],after);
+    await page.goto(new URL(rejected.headers().location,base+'/tabungan/').href);await popup('error',type==='student'?new Intl.NumberFormat('id-ID',{minimumFractionDigits:2}).format(Number(expected)/100):null);assert.equal(await amount.getAttribute('aria-invalid'),'true');assert.deepEqual(state()[unit][type],after);
     await amount.fill('100000,25');await form.locator('[name=tanggal]').fill('2026-11-02');await form.locator('[name=keterangan]').fill('Uji penarikan desktop.');
-    await Promise.all([page.waitForNavigation(),form.getByRole('button',{name:'Simpan Penarikan',exact:true}).click()]);await popup('success');
+    await Promise.all([page.waitForNavigation(),form.getByRole('button',{name:'Simpan Penarikan',exact:true}).click()]);await popup('success',type==='student'?'Rp 100.000,25':null);
     assert.ok(new URL(page.url()).pathname.endsWith('/tabungan/keluar.php'));assert.equal(await amount.inputValue(),'');assert.equal(await form.locator('[name=tanggal]').inputValue(),'2026-11-02');
     after=state()[unit][type];expected-=10000025n;assert.equal(cents(after.balance),expected);assert.equal(after.journals,before.journals+2);
     for(const width of [1280,1440,1920])for(const theme of ['light','dark']){

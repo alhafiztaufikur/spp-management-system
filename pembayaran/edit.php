@@ -59,6 +59,9 @@ if ($periodMeta = payment_period_meta($koneksi,$id)) {
     require __DIR__.'/../includes/payment_period_edit.php';
     exit;
 }
+if ($_SERVER['REQUEST_METHOD'] === 'GET') {
+    lb_scope_student_read($koneksi, (string)$d['NO_INDUK']);
+}
 
 // Ambil Daftar Ulang yang secara eksplisit milik pembayaran ini.
 $stmt_du = $koneksi->prepare("SELECT tagihan_daftar_ulang_id, jumlah, kelas, th_ajaran FROM bayar_du WHERE bayar_id = ? LIMIT 1");
