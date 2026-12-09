@@ -318,7 +318,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ? spp_sync_student_discount($koneksi, $noInduk, $sppDiscountAmount, $placementId)
                     : ['updated' => 0, 'locked' => 0];
                 $startChanged=$placementId?komite_set_start_month($koneksi,$placementId,$komiteStartMonth):false;
-                if(abs((float)$oldStudent['DAFTAR_ULANG']-$daftarUlang)>.001||abs((float)$oldStudent['potong_du']-$potongDu)>.001||abs((float)$oldStudent['tot_du']-$totDu)>.001)lb_mark_du_individual($koneksi,$noInduk,du_current_academic_year());
+                if (abs((float)$oldStudent['DAFTAR_ULANG'] - $daftarUlang) > .001
+                    || abs((float)$oldStudent['potong_du'] - $potongDu) > .001
+                    || abs((float)$oldStudent['tot_du'] - $totDu) > .001) {
+                    $duYear = du_current_academic_year();
+                    if (lb_student($koneksi, $noInduk)) {
+                        lb_mark_du_individual($koneksi, $noInduk, $duYear);
+                    } elseif ($placementId && ($tariffSync['tahun_ajaran'] ?? null) === $duYear
+                        && ($duYearId = class_current_academic_year_id($koneksi))) {
+                        du_write_audit($koneksi, $duYearId, null, 'tetapkan_du_siswa',
+                            ['nominal_awal'=>(float)$oldStudent['DAFTAR_ULANG'], 'potongan'=>(float)$oldStudent['potong_du']],
+                            ['no_induk'=>$noInduk, 'nominal_awal'=>$daftarUlang, 'potongan'=>$potongDu]);
+                    }
+                }
                 $duBillBefore = du_find_bill($koneksi, $noInduk, (int)date('n'), (int)date('Y'), true);
                 $duBillId = $placementId ? du_create_bill_for_placement($koneksi, $placementId, false) : null;
                 $duSync = $placementId?du_reconcile_current_student_override($koneksi, $noInduk):['status'=>'unchanged','tahun_ajaran'=>du_current_academic_year()];

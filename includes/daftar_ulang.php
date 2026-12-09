@@ -253,6 +253,20 @@ function du_student_legacy_amounts(array $student, float $classAmount): array {
     return ['initial' => $legacyAmount, 'discount' => $legacyDiscount, 'total' => $total, 'custom' => true];
 }
 
+function du_native_uses_prior_snapshot(mysqli $db, string $nis, int $yearId, string $label, array $student): bool {
+    $amounts = du_student_legacy_amounts($student, 0);
+    if (!$amounts['custom']) return false;
+
+    $previous = hp_one($db, 'SELECT nominal_awal, nominal_tagihan FROM tagihan_daftar_ulang
+        WHERE no_induk=? AND tahun_ajaran_snapshot<? ORDER BY tahun_ajaran_snapshot DESC LIMIT 1', [$nis, $label]);
+    if (!$previous || abs((float)$previous['nominal_awal'] - $amounts['initial']) > .001
+        || abs((float)$previous['nominal_tagihan'] - $amounts['total']) > .001) return false;
+
+    return !hp_one($db, "SELECT id FROM daftar_ulang_audit_log
+        WHERE tahun_ajaran_id=? AND aksi='tetapkan_du_siswa'
+          AND JSON_UNQUOTE(JSON_EXTRACT(after_data,'$.no_induk'))=? LIMIT 1", [$yearId, $nis]);
+}
+
 function du_sync_student_legacy_from_bill(mysqli $db, int $billId): void {
     $stmt = $db->prepare("UPDATE siswa s
         JOIN tagihan_daftar_ulang tdu ON tdu.no_induk=s.NO_INDUK AND tdu.unit_id=s.unit_id
@@ -330,7 +344,8 @@ function du_apply_current_student_override(mysqli $db, string $noInduk): void {
 function du_reconcile_current_student_override(mysqli $db, string $noInduk): array {
     $label = du_current_academic_year();
     $result = ['tahun_ajaran' => $label, 'status' => 'unchanged', 'label' => 'Daftar Ulang'];
-    if(lb_student($db,$noInduk)&&!lb_du_override($db,$noInduk,$label))return $result;
+    $source = lb_student($db, $noInduk);
+    if ($source && !lb_du_override($db, $noInduk, $label)) return $result;
     $stmt = $db->prepare('SELECT MAX(ta.label) AS latest_year FROM siswa_tahun_ajaran sta JOIN tahun_ajaran ta ON ta.id=sta.tahun_ajaran_id WHERE sta.no_induk=?');
     $stmt->bind_param('s', $noInduk);
     $stmt->execute();
@@ -357,6 +372,10 @@ function du_reconcile_current_student_override(mysqli $db, string $noInduk): arr
     $stmt->close();
     if (!$bill) return $result;
 
+    if (!$source && du_native_uses_prior_snapshot($db, $noInduk, (int)$bill['tahun_ajaran_id'], $label, $bill)) {
+        if ($bill['status'] === 'open') du_sync_student_legacy_from_bill($db, (int)$bill['id']);
+        return $result;
+    }
     $amounts = du_student_legacy_amounts($bill, (float)$bill['class_amount']);
     if ($amounts['initial'] <= 0) return $result;
     $different = abs((float)$bill['nominal_awal'] - $amounts['initial']) > .001
@@ -496,10 +515,13 @@ function du_create_bill_for_placement(mysqli $db, int $placementId, bool $syncLe
     $studentNumber = (string)$row['no_induk'];
     $class = (string)$row['kelas'];
     $label = (string)$row['label'];
-    $amounts = $label === du_current_academic_year()
-        ? du_student_legacy_amounts($row, (float)$row['Jumlah'])
-        : ['initial'=>(float)$row['Jumlah'], 'discount'=>0.0, 'total'=>(float)$row['Jumlah'], 'custom'=>false];
     $source=lb_student($db,$studentNumber);
+    $classAmount = (float)$row['Jumlah'];
+    $amounts = ['initial'=>$classAmount, 'total'=>$classAmount];
+    if ($label === du_current_academic_year()
+        && ($source || !du_native_uses_prior_snapshot($db, $studentNumber, $yearId, $label, $row))) {
+        $amounts = du_student_legacy_amounts($row, $classAmount);
+    }
     if($source && $label===$source['migration_year']){
         $proof=lb_du_source($db,$studentNumber,$label);
         if(!$proof['known'])return null;
