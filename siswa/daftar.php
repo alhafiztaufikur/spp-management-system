@@ -276,6 +276,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $tariffSync = null;
                 $outResult = sout_transition($koneksi,$id,$oldStudent,$targetKind,(int)$_SESSION['admin_id']);
                 $active=$outResult['is_active'];
+                if ($targetKind === 'reguler') {
+                    class_ensure_academic_year($koneksi, $effectiveYear);
+                }
                 $placementId = class_sync_student_current_year($koneksi, $noInduk, $classId, $spp, $pomg, $active===1, $tariffSync);
                 if ($admissionRequested) pspp_save($koneksi, $id, $admissionSpp, $admissionKomite, $admissionYear);
                 $startChanged=$placementId?komite_set_start_month($koneksi,$placementId,$komiteStartMonth):false;

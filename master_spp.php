@@ -68,7 +68,12 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
             if($action!=='terbitkan'){
                 $amounts=$_POST['jumlah']??[];if(!is_array($amounts))throw new RuntimeException('Tarif tidak valid.');
                 [$first,$last]=unit_level_bounds();foreach(range($first+1,$last) as $level){$raw=$amounts[$level]??0;if(!is_scalar($raw))throw new RuntimeException('Tarif tidak valid.');$newRates[$level]=student_amount($raw);if($newRates[$level]<=0)throw new RuntimeException('Lengkapi tarif positif kelas '.$level.'.');}
-            }else{foreach($oldRates as $level=>$amount)if($amount<=0)throw new RuntimeException('Lengkapi tarif dasar kelas '.$level.' sebelum menerbitkan.');}
+            }else{
+                [$firstLevel]=unit_level_bounds();
+                foreach($oldRates as $level=>$amount){
+                    if($level!==$firstLevel&&$amount<=0)throw new RuntimeException('Lengkapi tarif dasar kelas '.$level.' sebelum menerbitkan.');
+                }
+            }
             spp_assert_rate_version($_POST['expected_rate_version'],$master,$oldRates);
             $confirmation=$action==='terbitkan'?'confirm_spp_publish':'confirm_rate_change';
             if(($action!=='terbitkan'||$master['status']==='draft')&&($_POST[$confirmation]??'0')!=='1'){
