@@ -18,18 +18,23 @@ if (empty($_SESSION['csrf_payment'])) $_SESSION['csrf_payment'] = bin2hex(random
 $paymentRequestKey = bin2hex(random_bytes(16));
 $activeAcademicYear = du_current_academic_year();
 $activeAcademicYearSql = $koneksi->real_escape_string($activeAcademicYear);
+$transferEligibility = class_transfer_intake_ready($koneksi)
+    ? " OR (mk.jenis='custom' AND mk.is_transfer_intake=1)" : '';
 
 $siswa_sql = "
     SELECT
         s.id, s.NO_INDUK, s.NO_induk_diknas, s.NAMA, s.KELAS, s.SPP_PERBULAN, s.POMG,
-        mk.tingkat AS master_tingkat, mk.kode_rombel, mk.is_placeholder, mk.legacy_kind,
+        mk.tingkat, mk.kode_rombel, mk.is_placeholder, mk.legacy_kind,
+        mk.jenis AS rombel_jenis, mk.nama_custom,
         (SELECT ta_l.label FROM siswa_tahun_ajaran sta_l
          JOIN tahun_ajaran ta_l ON ta_l.id=sta_l.tahun_ajaran_id
          WHERE sta_l.no_induk=s.NO_INDUK AND sta_l.unit_id=s.unit_id AND sta_l.status='lulus'
          ORDER BY ta_l.label DESC LIMIT 1) AS graduation_year
     FROM siswa s
     LEFT JOIN master_kelas mk ON mk.id=s.master_kelas_id AND mk.unit_id=s.unit_id
-    WHERE s.KELAS NOT IN ('CUSTOM','OUT') AND (s.is_active = 1 OR (
+    WHERE s.legacy_pending=0 AND s.KELAS<>'OUT' AND COALESCE(mk.jenis,'')<>'out'
+      AND ((s.KELAS<>'CUSTOM' AND COALESCE(mk.jenis,'')<>'custom')$transferEligibility)
+      AND (s.is_active = 1 OR (
         (mk.legacy_kind='alumni' OR EXISTS(SELECT 1 FROM siswa_tahun_ajaran sta_l WHERE sta_l.no_induk=s.NO_INDUK AND sta_l.unit_id=s.unit_id AND sta_l.status='lulus'))
         AND (EXISTS(
             SELECT 1 FROM tagihan_daftar_ulang tdu_o
@@ -243,9 +248,8 @@ unset($_SESSION['payment_draft']);
               </div>
               <datalist id="siswa-list">
                 <?php while ($s = $siswa_list->fetch_assoc()):
-                    $classLabel = $s['graduation_year'] ? 'LULUS · TA '.$s['graduation_year']
-                        : class_label(['tingkat'=>$s['master_tingkat']?:$s['KELAS'],'kode_rombel'=>$s['kode_rombel']??'BELUM',
-                            'is_placeholder'=>$s['is_placeholder']??1,'legacy_kind'=>$s['legacy_kind']]);
+                    $s['is_placeholder'] ??= 1;
+                    $classLabel = $s['graduation_year'] ? 'LULUS · TA '.$s['graduation_year'] : class_label($s);
                 ?>
                 <option value="<?= htmlspecialchars($s['NAMA'].' · NIS '.$s['NO_INDUK']) ?>"
                   data-nis="<?= htmlspecialchars($s['NO_INDUK']) ?>" data-student-id="<?= (int)$s['id'] ?>"

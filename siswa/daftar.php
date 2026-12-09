@@ -692,7 +692,7 @@ if ($formAdmission && in_array($previewLevel, ['0', 'PSB', (string)$admissionFir
                     data-label="<?= htmlspecialchars($classOption['label'], ENT_QUOTES, 'UTF-8') ?>"
                     role="option"
                     aria-selected="<?= $selectedClassId === (int)$classOption['id'] ? 'true' : 'false' ?>">
-                    <?= htmlspecialchars($classOption['label']) ?><small><?= class_kind($classOption)==='reguler'?'Kelas reguler':(class_kind($classOption)==='custom'?'Nonakademik / Tabungan':(class_kind($classOption)==='alumni'?'Alumni':(class_kind($classOption)==='out'?'Keluar / Nonaktif':'Pendaftaran'))) ?></small>
+                    <?= htmlspecialchars($classOption['label']) ?><small><?= class_kind($classOption)==='reguler'?'Kelas reguler':(class_kind($classOption)==='custom'?(class_is_transfer_intake($classOption)?'Kelas Pindahan':'Nonakademik / Tabungan'):(class_kind($classOption)==='alumni'?'Alumni':(class_kind($classOption)==='out'?'Keluar / Nonaktif':'Pendaftaran'))) ?></small>
                   </button>
                   <?php endforeach; ?>
                 </div>

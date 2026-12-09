@@ -13,6 +13,17 @@ function class_kind(array $class): string {
     $code=(string)($class['KELAS']??$class['tingkat']??'');
     return $class['rombel_jenis'] ?? $class['jenis_rombel'] ?? $class['jenis'] ?? (in_array($code,['CUSTOM','OUT'],true)?strtolower($code):($code==='0'?'psb':'reguler'));
 }
+function class_is_transfer_intake(array $class): bool {
+    return class_kind($class) === 'custom' && (int)($class['is_transfer_intake'] ?? 0) === 1;
+}
+function class_transfer_intake_ready(mysqli $db): bool {
+    static $ready = [];
+    $key = $db->thread_id;
+    if (PHP_SAPI !== 'cli' && isset($ready[$key])) return $ready[$key];
+    return $ready[$key] = (int)$db->query("SELECT COUNT(*) FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA=DATABASE() AND ((TABLE_NAME='master_kelas' AND COLUMN_NAME='is_transfer_intake')
+        OR (TABLE_NAME='bayar' AND COLUMN_NAME='KELAS' AND CHARACTER_MAXIMUM_LENGTH>=6))")->fetch_row()[0]===2;
+}
 function class_student_code(array $class): string {
     $kind=class_kind($class);
     return in_array($kind,['custom','out'],true)?strtoupper($kind):(string)$class['tingkat'];

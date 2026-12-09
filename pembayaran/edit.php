@@ -81,7 +81,8 @@ $siswa_sql = "
         s.*,
         COALESCE(p.paid_psb, 0) AS paid_psb,
         COALESCE(du.paid_du, 0) AS paid_du,
-        mk.tingkat AS master_tingkat, mk.kode_rombel, mk.is_placeholder, mk.legacy_kind,
+        mk.tingkat, mk.kode_rombel, mk.is_placeholder, mk.legacy_kind,
+        mk.jenis AS rombel_jenis, mk.nama_custom,
         (SELECT ta_l.label FROM siswa_tahun_ajaran sta_l
          JOIN tahun_ajaran ta_l ON ta_l.id=sta_l.tahun_ajaran_id
          WHERE sta_l.no_induk=s.NO_INDUK AND sta_l.unit_id=s.unit_id AND sta_l.status='lulus'
@@ -415,9 +416,8 @@ $selectedPaymentMethod = $d['sistem_pembayaran'] ?? 'VA';
             </div>
             <datalist id="siswa-list" hidden>
                 <?php while ($s = $siswa_list->fetch_assoc()):
-                    $classLabel = $s['graduation_year'] ? 'LULUS · TA '.$s['graduation_year']
-                        : class_label(['tingkat'=>$s['master_tingkat']?:$s['KELAS'],'kode_rombel'=>$s['kode_rombel']??'BELUM',
-                            'is_placeholder'=>$s['is_placeholder']??1,'legacy_kind'=>$s['legacy_kind']]);
+                    $s['is_placeholder'] ??= 1;
+                    $classLabel = $s['graduation_year'] ? 'LULUS · TA '.$s['graduation_year'] : class_label($s);
                 ?>
                 <option value="<?= htmlspecialchars($s['NAMA'].' · NIS '.$s['NO_INDUK']) ?>"
                   data-nis="<?= htmlspecialchars($s['NO_INDUK']) ?>" data-student-id="<?= (int)$s['id'] ?>"

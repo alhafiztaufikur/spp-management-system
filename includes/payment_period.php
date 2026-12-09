@@ -6,6 +6,7 @@ require_once __DIR__.'/legacy_full_read.php';
 require_once __DIR__.'/student_out.php';
 require_once __DIR__.'/transaction_entry_date.php';
 require_once __DIR__.'/payment_history_context.php';
+require_once __DIR__.'/kelas.php';
 
 function payment_period_key(string $period): bool {
     return (bool)preg_match('/^[1-9][0-9]{3}-(0[1-9]|1[0-2])$/D', $period);
@@ -39,14 +40,18 @@ function payment_period_bounds(string $mode, string $choice, ?string $oldest, ?s
 function payment_period_student(mysqli $db, string $nis, bool $lock = false, ?string $archivedAllowed = null): array {
     if (!in_array(unit_active_id(), [1,2,3], true) || $nis === '' || strlen($nis) > 10) throw new DomainException('Pilih siswa pada unit aktif.');
     sout_assert_student($db, $nis, $lock);
+    $transferColumn = class_transfer_intake_ready($db) ? 'm.is_transfer_intake' : '0';
     $student = lf_one($db, "SELECT s.NO_INDUK,s.is_active,s.legacy_pending,s.KELAS,s.unit_id,s.master_kelas_id,
-        m.tingkat,m.kode_rombel,m.is_placeholder,
+        m.tingkat,m.kode_rombel,m.is_placeholder,m.jenis AS rombel_jenis,$transferColumn AS is_transfer_intake,
         (m.legacy_kind='alumni' OR EXISTS(SELECT 1 FROM siswa_tahun_ajaran p
             WHERE p.no_induk=s.NO_INDUK AND p.unit_id=s.unit_id AND p.status='lulus')) graduate
         FROM siswa s LEFT JOIN master_kelas m ON m.id=s.master_kelas_id AND m.unit_id=s.unit_id
         WHERE s.NO_INDUK=?".($lock ? ' FOR UPDATE' : ''), [$nis]);
-    if (!$student || (int)$student['legacy_pending'] || $student['KELAS'] === 'CUSTOM'
-        || (!(int)$student['is_active'] && !(int)$student['graduate'] && $student['NO_INDUK'] !== $archivedAllowed)) {
+    $sameReceiptStudent = $student && $student['NO_INDUK'] === $archivedAllowed;
+    $customClass = $student && ($student['KELAS'] === 'CUSTOM' || class_kind($student) === 'custom');
+    if (!$student || (int)$student['legacy_pending'] || (!$sameReceiptStudent
+        && (($customClass && !class_is_transfer_intake($student))
+            || (!(int)$student['is_active'] && !(int)$student['graduate'])))) {
         throw new DomainException('Siswa tidak dapat menerima pembayaran SPP dan Komite.');
     }
     return $student;
@@ -268,11 +273,6 @@ function payment_period_additional_total(array $snapshot): float {
 }
 
 function payment_period_update(mysqli $db,array $student,array $plan,string $date,string $method,string $operator,string $note,int $id,float $additionalTotal): void {
-    $nis = $student['NO_INDUK'];
-    $grade = $student['KELAS'];
-    $class = class_label(['tingkat'=>$student['tingkat'] ?? $grade,
-        'kode_rombel'=>$student['kode_rombel'] ?? 'BELUM','is_placeholder'=>$student['is_placeholder'] ?? 1]);
-    $classId = (int)$student['master_kelas_id'];
     $range = $plan['range'];
     $spp = $plan['spp_total']/100;
     $komite = $plan['komite_total']/100;
@@ -282,9 +282,9 @@ function payment_period_update(mysqli $db,array $student,array $plan,string $dat
         if ($row['spp']['remaining'] || $row['komite']['remaining']) {$first = $row['period'];break;}
     }
     [$year,$month] = explode('-',$first);
-    $stmt = $db->prepare("UPDATE bayar SET NO_INDUK=?,KELAS=?,master_kelas_id=NULLIF(?,0),kelas_rombel_snapshot=?,
-        U_SPP=?,U_KOMITE=?,total_jumlah=?,TGL_BYR=?,BULAN=?,TAHUN=?,user_id=?,sistem_pembayaran=?,KETERANGAN=? WHERE id=?");
-    $stmt->bind_param('ssisdddssssssi',$nis,$grade,$classId,$class,$spp,$komite,$total,$date,$month,$year,$operator,$method,$note,$id);
+    $stmt = $db->prepare("UPDATE bayar SET U_SPP=?,U_KOMITE=?,total_jumlah=?,TGL_BYR=?,BULAN=?,TAHUN=?,
+        user_id=?,sistem_pembayaran=?,KETERANGAN=? WHERE id=?");
+    $stmt->bind_param('dddssssssi',$spp,$komite,$total,$date,$month,$year,$operator,$method,$note,$id);
     $stmt->execute();
     $stmt->close();
     payment_period_save_allocations($db,$student,$plan,$date,$operator,$id);

@@ -289,8 +289,10 @@ function validate_student_and_komite(
     int $excludePaymentId = 0,
     ?string $archivedStudentAllowed = null
 ): array {
+    $transferColumn = class_transfer_intake_ready($db) ? 'mk.is_transfer_intake' : '0';
     $stmt = $db->prepare("SELECT s.NO_INDUK,s.unit_id,s.legacy_pending,s.KELAS, s.master_kelas_id, s.POMG, s.SPP_PERBULAN, s.is_active,
-        mk.tingkat, mk.kode_rombel, mk.is_placeholder, mk.legacy_kind,
+        mk.tingkat, mk.kode_rombel, mk.is_placeholder, mk.legacy_kind, mk.jenis AS rombel_jenis, mk.nama_custom,
+        $transferColumn AS is_transfer_intake,
         (SELECT ta.label FROM siswa_tahun_ajaran sta_l
          JOIN tahun_ajaran ta ON ta.id=sta_l.tahun_ajaran_id
          WHERE sta_l.no_induk=s.NO_INDUK AND sta_l.unit_id=s.unit_id AND sta_l.status='lulus'
@@ -811,7 +813,9 @@ if ($aksi === 'input') {
         $siswa_data = validate_student_and_komite($koneksi, $no_induk, $bulan_bayar, $tahun_bayar, $uang_komite);
         $no_induk = $siswa_data['NO_INDUK'];
         lb_scope_payment_student($koneksi, $no_induk, (int)$siswa_data['unit_id']);
-        if($siswa_data['KELAS']==='CUSTOM')throw new RuntimeException('Rombel nonakademik tidak menerima transaksi pembayaran sekolah baru. Gunakan menu Tabungan.');
+        if (($siswa_data['KELAS']==='CUSTOM' || class_kind($siswa_data)==='custom') && !class_is_transfer_intake($siswa_data)) {
+            throw new RuntimeException('Kelas ini belum ditandai sebagai Kelas Pindahan. Periksa pengaturannya di Master Kelas.');
+        }
         $plan = null;
         if ($payment_plan === 'range' && $periodChoice !== '') {
             $plan = payment_period_confirmed_plan($koneksi,$_POST,$no_induk);
@@ -821,11 +825,8 @@ if ($aksi === 'input') {
         }
         $kelas_siswa = $siswa_data['KELAS'];
         $master_kelas_id = (int)($siswa_data['master_kelas_id'] ?? 0);
-        $kelas_rombel_snapshot = class_label([
-            'tingkat' => $siswa_data['tingkat'] ?? $kelas_siswa,
-            'kode_rombel' => $siswa_data['kode_rombel'] ?? 'BELUM',
-            'is_placeholder' => $siswa_data['is_placeholder'] ?? 1,
-        ]);
+        $siswa_data['is_placeholder'] ??= 1;
+        $kelas_rombel_snapshot = class_label($siswa_data);
         $du_bill_id = null;
         $du_bill = null;
         $tahun_ajaran_du = '';

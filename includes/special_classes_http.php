@@ -19,14 +19,17 @@ function special_classes_handle(mysqli $db): void {
             $current=$id?class_find($db,$id):null;
             $name=$isToggle?$r['nama_custom']:($_POST['nama_custom']??null);$active=$_POST[$isToggle?'target_active':'is_active']??($current['is_active']??1);
             if(!is_string($name)||!is_scalar($active)||!in_array((string)$active,['0','1'],true))throw new DomainException('Nama atau status kelas tidak valid.');
+            $transferIntake = $isToggle ? null : ($_POST['is_transfer_intake'] ?? null);
+            if ($transferIntake !== null && !in_array($transferIntake,['0','1'],true)) throw new DomainException('Pilih penggunaan kelas yang valid.');
+            $transferIntake = $transferIntake === null ? null : (int)$transferIntake;
             $version=$_POST['special_version']??null;if($version!==null&&!is_string($version))throw new DomainException('Versi kelas tidak valid.');
-            $request=$_POST['special_request']??'';$digest=hash('sha256',json_encode([$action,$id,$name,(int)$active,$version]));$seen=is_string($request)?($_SESSION['special_requests'][$request]??null):null;
+            $request=$_POST['special_request']??'';$digest=hash('sha256',json_encode([$action,$id,$name,(int)$active,$version,$transferIntake]));$seen=is_string($request)?($_SESSION['special_requests'][$request]??null):null;
             if($seen&&hash_equals($seen,$digest))$message='Perubahan ini sudah tersimpan.';
-            else{special_class_save($db,$id,$name,(int)$active,$version);$message=$isToggle?'Status kelas khusus diperbarui. Anggota dan histori tetap tersimpan.':'Kelas khusus berhasil disimpan.';
+            else{special_class_save($db,$id,$name,(int)$active,$version,$transferIntake);$message=$isToggle?'Status kelas khusus diperbarui. Anggota dan histori tetap tersimpan.':'Kelas khusus berhasil disimpan.';
                 if(is_string($request)&&preg_match('/^[a-f0-9]{32}$/D',$request)){$_SESSION['special_requests'][$request]=$digest;$_SESSION['special_requests']=array_slice($_SESSION['special_requests'],-20,null,true);}}
         }
         unset($_SESSION['special_old']);$_SESSION['flash']=['type'=>'success','msg'=>$message];$return='';
-    }catch(Throwable $e){$_SESSION['special_old']=array_intersect_key($_POST,array_flip(['id','nama_custom','is_active']));$_SESSION['flash']=['type'=>'error','msg'=>$e instanceof DomainException?$e->getMessage():'Perubahan kelas dibatalkan. Muat ulang dan coba kembali.'];}
+    }catch(Throwable $e){$_SESSION['special_old']=array_intersect_key($_POST,array_flip(['id','nama_custom','is_active','is_transfer_intake']));$_SESSION['flash']=['type'=>'error','msg'=>$e instanceof DomainException?$e->getMessage():'Perubahan kelas dibatalkan. Muat ulang dan coba kembali.'];}
     $context=[];foreach(['special_q','special_kind','special_status','special_page','special_per_page','special_member_page'] as $key)if(isset($_POST[$key])&&is_string($_POST[$key]))$context[$key]=mb_substr($_POST[$key],0,100);
     $query=http_build_query($context);header('Location: master_kelas.php?'.$query.($return!==''?($query!==''?'&':'').$return:'').'#special-classes');exit;
 }

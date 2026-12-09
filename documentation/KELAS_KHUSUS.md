@@ -13,6 +13,8 @@ Pilih satu unit, buka **Master Kelas/Rombel**, lalu pilih **Tambah Kelas Khusus*
 
 Kelas khusus tidak mempunyai tingkat akademik, tidak mengikuti kenaikan kelas otomatis, dan tidak menerbitkan SPP otomatis. Pengelolaan master tidak memindahkan siswa, membuat rekening, atau menerbitkan tagihan. Aksi massal rombel akademik tidak mengubah kelas khusus. PSB, OUT, dan Alumni tetap mengikuti mekanisme sistem; kelompok Legacy tidak otomatis disalin menjadi kelas khusus. Mode Semua Unit hanya untuk membaca.
 
+Untuk menampung siswa yang masuk dari sekolah lain, atur **Penggunaan Kelas** menjadi **Kelas Pindahan** saat membuat atau mengedit kelas. Siswa aktif di kelas ini dapat dipilih di **Input Pembayaran**, misalnya untuk membayar formulir pendaftaran dari Master Biaya Lain. Tagihan yang sudah tercatat tetap mengikuti validasi pembayaran masing-masing. Riwayat menyimpan nama kelas saat pembayaran dibuat. Gunakan OUT untuk siswa yang keluar dari sekolah.
+
 Jika penyimpanan gagal, periksa pesan di halaman; nama dan status tetap terisi. Bila kelas telah berubah pada tab lain, muat ulang sebelum mengulangi. Pembatalan konfirmasi hapus tidak menghapus kelas. Jalur formulir server tetap berfungsi tanpa JavaScript.
 
 ## Pemeriksaan dan pemasangan CLI
@@ -23,7 +25,7 @@ Jalankan dari folder aplikasi dengan PHP CLI yang dipakai Laragon:
 php scripts/migrate_special_classes.php
 ```
 
-Perintah tanpa opsi hanya memeriksa database tujuan dan kesiapan. Pemasangan memakai backup SQL lengkap di luar folder web serta nama database tujuan yang persis:
+Perintah tanpa opsi hanya memeriksa database tujuan dan kesiapan. Nilai `transfer_intake_ready` menunjukkan apakah pilihan Kelas Pindahan sudah tersedia. Pemasangan memakai backup SQL lengkap di luar folder web serta nama database tujuan yang persis:
 
 ```powershell
 php scripts/migrate_special_classes.php --apply --confirm-target=db_spp_test2 --backup-file="C:\laragon\backups\lab-before.sql"

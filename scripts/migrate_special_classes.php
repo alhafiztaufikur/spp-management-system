@@ -5,7 +5,7 @@ require_once __DIR__.'/../includes/special_classes.php';
 require_once __DIR__.'/../includes/special_classes_schema.php';
 $apply=in_array('--apply',$argv,true);$target=null;$backup=null;
 foreach($argv as $arg){if(str_starts_with($arg,'--confirm-target='))$target=substr($arg,17);if(str_starts_with($arg,'--backup-file='))$backup=substr($arg,14);}
-if(!$apply){echo json_encode(['database'=>DB_NAME,'ready'=>special_classes_ready($koneksi),'mode'=>'check'],JSON_PRETTY_PRINT).PHP_EOL;exit;}
+if(!$apply){echo json_encode(['database'=>DB_NAME,'ready'=>special_classes_ready($koneksi),'transfer_intake_ready'=>class_transfer_intake_ready($koneksi),'mode'=>'check'],JSON_PRETTY_PRINT).PHP_EOL;exit;}
 if($target!==DB_NAME)throw new RuntimeException('Konfirmasikan nama database tujuan secara persis dengan --confirm-target.');
 if(getenv('SPP_TEST_ISOLATED_INSTANCE')){require_once __DIR__.'/../tests/http_form_scope.php';spp_test_assert_database_target($koneksi);}
 else{
