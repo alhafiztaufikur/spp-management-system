@@ -1,4 +1,4 @@
-(() => {
+function initPrincipalReport() {
   const search = document.querySelector('[data-principal-search]');
   if (!search) return;
 
@@ -18,4 +18,6 @@
 
   search.addEventListener('input', filterRows);
   search.addEventListener('search', filterRows);
-})();
+}
+document.addEventListener('spp:letter-content', initPrincipalReport);
+initPrincipalReport();

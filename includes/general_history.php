@@ -1,6 +1,6 @@
 <?php
 /** Shared read model for the existing general report, its trend, and its exports. */
-require_once __DIR__.'/migrated_history.php';
+require_once __DIR__.'/migrated_savings.php';
 require_once __DIR__.'/savings_owners.php';
 require_once __DIR__.'/legacy_billing.php';
 

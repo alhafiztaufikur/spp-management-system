@@ -28,6 +28,9 @@ try {
 
         $render = static function (array $query) use (&$report, &$filters, &$reportUnitId, &$exportQuery, &$classes, &$classLevels, &$koneksi): string {
             $_GET = $query;
+            $principalView = $query['view'] ?? 'summary';
+            $principalDetail = $principalView === 'detail'
+                ? report_principal_detail($koneksi, $filters, $report['as_of_date'], $query['detail']) : null;
             ob_start();
             include '../includes/principal_letter_page.php';
             return (string)ob_get_clean();
@@ -47,14 +50,17 @@ try {
             : 'kelas:' . (int)$firstRow['tingkat'] . ':' . $firstRow['kelas'];
         principal_view_assert(str_contains($summary, 'detail=' . rawurlencode($detailKey)),
             'Tautan detail rombel ' . unit_label($unitId) . ' tidak memakai identitas stabil.');
+        principal_view_assert(str_contains($summary, 'unit='.$unitId.'&amp;'),
+            'Tautan laporan harus menyimpan unit asal rekap.');
         $detail = $render(['view'=>'detail', 'detail'=>$detailKey]);
         principal_view_assert(str_contains($detail, 'Detail Tunggakan')
             && str_contains($detail, $report['rows'][0]['kelas'])
             && str_contains($detail, 'Riwayat Tagihan'), 'Detail rombel ' . unit_label($unitId) . ' tidak lengkap.');
         preg_match('/href="([^"]*template=riwayat-tagihan[^"]*)"/', $detail, $historyMatch);
         parse_str((string)parse_url(html_entity_decode($historyMatch[1] ?? '', ENT_QUOTES | ENT_HTML5, 'UTF-8'), PHP_URL_QUERY), $historyQuery);
-        principal_view_assert(isset($historyQuery['q']) && !isset($historyQuery['kelas']),
-            'Riwayat tagihan menyaring kelas sekarang dan menyembunyikan utang tahun lalu.');
+        principal_view_assert((int)($historyQuery['student_id'] ?? 0) > 0 && (int)($historyQuery['unit'] ?? 0) === $unitId
+            && ($historyQuery['rekap'] ?? '') === '1' && !isset($historyQuery['kelas']),
+            'Riwayat tagihan harus langsung membuka seluruh kewajiban siswa yang dipilih pada unit asalnya.');
         $filters['q'] = 'nis-lama-tidak-ada';
         $legacyDetail = $render(['view'=>'detail', 'detail'=>$detailKey, 'q'=>'nis-lama-tidak-ada']);
         principal_view_assert(str_contains($legacyDetail, 'data-principal-row'),
@@ -80,6 +86,12 @@ try {
             && !str_contains($preview, $students[0]['nama']), 'Pratinjau surat ' . unit_label($unitId) . ' tidak sesuai.');
     }
 
+    $_SESSION['active_unit_id'] = 1;
+    principal_view_assert(report_principal_unit_scope($koneksi, '2') === 2 && unit_active_id() === 1,
+        'Cakupan laporan mengubah unit operasional pada sesi.');
+    $_SESSION['admin_role'] = 'kasir';
+    principal_view_assert(report_principal_unit_scope($koneksi, '2') === 1,
+        'Akun terikat unit dapat memilih unit lain.');
     session_destroy();
     echo "OK: rekap, detail, dan pratinjau SD/SMP/SMA memakai data dan cakupan unit yang sesuai.\n";
 } catch (Throwable $error) {

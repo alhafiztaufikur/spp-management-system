@@ -6,14 +6,57 @@ require_once '../koneksi.php'; require_once '../includes/auth.php'; require_once
 requireRole(['admin','bendahara','kasir']);
 require_once __DIR__.'/../includes/global_report_matrix.php';
 $globalScope=in_array($_GET['template']??'',global_report_templates(),true);
+$principalScope=($_GET['template']??'')==='tunggakan-siswa';
 $unitChoice=global_report_validate_choice($_GET['unit']??'');
-$reportUnitId=$globalScope?global_report_scope($koneksi,$_GET,false):unit_report_scope($koneksi,$unitChoice);
+$reportUnitId=$globalScope?global_report_scope($koneksi,$_GET,false)
+    :($principalScope?report_principal_unit_scope($koneksi,$unitChoice):unit_report_scope($koneksi,$unitChoice));
 $applied = !$globalScope || ($_GET['rekap'] ?? '') === '1';
-$reportScopeQuery=$globalScope?global_report_unit_value($reportUnitId):($reportUnitId===0?'all':'active');
+$reportScopeQuery=($globalScope||$principalScope)?global_report_unit_value($reportUnitId):($reportUnitId===0?'all':'active');
 require_once '../includes/read_session.php';read_session_release();
 $registry=report_registry(); $template=(string)($_GET['template']??'');
 if(!isset($registry[$template])){ header('Location: global.php'); exit; }
-$isPrincipalLetter=$template==='tunggakan-siswa';
+if ($template === 'tunggakan-siswa') {
+    require_once __DIR__.'/../includes/letter_workspace.php';
+    $letterMode = letter_workspace_mode();
+    $principalView = in_array($_GET['view'] ?? '', ['detail','preview'], true) ? $_GET['view'] : 'summary';
+    if ($letterMode === 'shell' && $principalView === 'summary') {
+        $letterMode = ($_GET['rekap'] ?? '') === '1' ? 'full' : 'deferred';
+    }
+    if ($letterMode === 'shell') {
+        letter_workspace_open('principal',$letterMode,$reportUnitId);
+        letter_workspace_close('principal',$letterMode);
+        exit;
+    }
+    $classes = report_principal_classes($koneksi);
+    $classLevels = array_map('strval', range(...unit_level_bounds($reportUnitId)));
+    $filters = report_principal_filters($koneksi,$_GET,$classes);
+    $report = ['as_of_date'=>report_letter_today()];
+    $principalDetail = null;
+    if ($letterMode !== 'deferred') {
+        try {
+            if ($principalView === 'detail') {
+                $detailKey = is_string($_GET['detail'] ?? null) ? $_GET['detail'] : '';
+                $principalDetail = report_principal_detail($koneksi,$filters,$report['as_of_date'],$detailKey);
+            } else {
+                $report = report_build($koneksi,$template,$filters);
+            }
+        } catch (Throwable $e) {
+            error_log('Surat Kepala Sekolah: '.$e->getMessage());
+            http_response_code(503);
+            if ($letterMode === 'fragment') exit;
+            $report = ['rows'=>[], 'error'=>true];
+        }
+    }
+    $exportQuery = ['template'=>$template,'unit'=>$reportScopeQuery,
+        'kelas'=>$filters['_multi']['kelas']??$filters['kelas'],
+        'siswa_status'=>$filters['_multi']['siswa_status']??$filters['siswa_status']];
+    if (($_GET['letter_full'] ?? '') === '1') $exportQuery['letter_full'] = '1';
+    filter_output_start();
+    letter_workspace_open('principal',$letterMode,$reportUnitId);
+    require __DIR__.'/../includes/principal_letter_page.php';
+    letter_workspace_close('principal',$letterMode);
+    exit;
+}
 require_once __DIR__.'/../includes/global_report_filter_options.php';
 if ($globalScope && isset($_GET['filter_group'])) {
     global_report_filter_options_response($koneksi,$template,$_GET,$reportUnitId);
@@ -34,19 +77,17 @@ $filters = report_filters($koneksi,$_GET,true,$catalog);
 filter_output_start();
 if ($billingGroupedView && !isset($_GET['siswa_status'])) $filters['siswa_status'] = 'all';
 if (!isset($_GET['kategori']) && $template === 'penerimaan') $filters['kategori'] = 'semua';
-if (!$isPrincipalLetter) {
-    $perItemUsesMonthly = $template === 'per-item' && report_item_is_monthly_category($filters['kategori']);
-    $perItemUsesAnnual = $template === 'per-item' && report_item_is_annual_category($filters['kategori']);
-    $perItemUsesOneTime = $template === 'per-item' && report_item_is_one_time_category($filters['kategori']);
-    $classes = $catalog['classes'] ?? report_classes($koneksi);
-    $classLevels = array_map('strval',$reportUnitId===0?range(1,12):range(...unit_level_bounds($reportUnitId)));
-    $years = $catalog['years'] ?? report_years($koneksi);
-    $operatorOptions = $catalog['operators'] ?? [];
-    $operatorFilterLabel = report_operator_filter_label();
-    $categories = array_map(static fn($label)=>global_report_present_label($label,$template),$catalog['categories']??[]);
-    $billingCategories = $catalog['billingCategories'] ?? [];
-    $studentSearchDisplay = $isCashRecap ? '' : global_report_filter_student_display($koneksi,$filters);
-}
+$perItemUsesMonthly = $template === 'per-item' && report_item_is_monthly_category($filters['kategori']);
+$perItemUsesAnnual = $template === 'per-item' && report_item_is_annual_category($filters['kategori']);
+$perItemUsesOneTime = $template === 'per-item' && report_item_is_one_time_category($filters['kategori']);
+$classes = $catalog['classes'] ?? report_classes($koneksi);
+$classLevels = array_map('strval',$reportUnitId===0?range(1,12):range(...unit_level_bounds($reportUnitId)));
+$years = $catalog['years'] ?? report_years($koneksi);
+$operatorOptions = $catalog['operators'] ?? [];
+$operatorFilterLabel = report_operator_filter_label();
+$categories = array_map(static fn($label)=>global_report_present_label($label,$template),$catalog['categories']??[]);
+$billingCategories = $catalog['billingCategories'] ?? [];
+$studentSearchDisplay = $isCashRecap ? '' : global_report_filter_student_display($koneksi,$filters);
 if ($globalScope && !$applied && !$deferFilterOptions && ($_SERVER['HTTP_X_REPORT_FRAGMENT']??'') === 'filters') {
     header('Cache-Control: private, no-store');
     require __DIR__.'/../includes/global_report_filter_form.php';
@@ -121,24 +162,18 @@ function template_url(array $changes=[]):string { global $query; return 'templat
 function report_table_column_class(array $column): string {
     return global_report_column_class($column).($column[0]==='kelas'?' report-col-class':'');
 }
-if($isPrincipalLetter){ require __DIR__.'/../includes/principal_letter_page.php'; exit; }
 ?>
 <!DOCTYPE html><html lang="id" data-palette="<?= unit_palette_for_view(isset($reportUnitId) ? (int)$reportUnitId : null) ?>"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title><?= report_e($report['title']) ?> | SistemSPP</title><link rel="icon" href="../assets/img/favicon.png?v=2"><link rel="stylesheet" href="../assets/css/style.css?v=unitpalette8&amp;mtime=<?= filemtime(__DIR__ . '/../assets/css/style.css') ?>"><link rel="stylesheet" href="../assets/css/date_controls.css?v=unitpalette8&amp;mtime=<?= filemtime(__DIR__ . '/../assets/css/date_controls.css') ?>"><script>(function(){document.documentElement.setAttribute('data-theme',localStorage.getItem('spp_theme')||'light')})();</script><link rel="stylesheet" href="../assets/css/global_report_scope.css?v=<?= filemtime(__DIR__.'/../assets/css/global_report_scope.css') ?>"><link rel="stylesheet" href="../assets/css/global_report_matrix.css?v=<?= filemtime(__DIR__.'/../assets/css/global_report_matrix.css') ?>"><link rel="stylesheet" href="../assets/css/menu_refinements.css?v=<?= filemtime(__DIR__.'/../assets/css/menu_refinements.css') ?>"><link rel="stylesheet" href="../assets/css/desktop_transaction_refinements.css?v=<?= filemtime(__DIR__.'/../assets/css/desktop_transaction_refinements.css') ?>"></head><body id="<?= $globalScope?'global-report-workspace':'' ?>" data-report-template="<?= report_e($template) ?>" class="global-report-matrix-workspace<?= in_array($template,['setoran','kas-tabungan','tabungan-siswa','penerimaan'],true)?' recap-filter-refined':'' ?>">
 <div class="bg-orbs"><div class="orb orb-1"></div><div class="orb orb-2"></div><div class="orb orb-3"></div></div><div class="layout"><?php include '../includes/sidebar.php'; ?><main class="main-content">
-<div class="topbar"><button class="sidebar-toggle" onclick="toggleSidebar()" aria-label="Buka navigasi"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg></button><div class="topbar-title"><h2><?= report_e($report['title']) ?></h2><span class="breadcrumb"><?= $isPrincipalLetter ? '<a href="surat_laporan.php">Surat Laporan</a>' : '<a href="global.php?unit='.($reportScopeQuery).'">Laporan Global</a>' ?> / <?= report_e($registry[$template]['label']) ?></span></div><div class="clock-badge" id="liveClock">--:--:--</div></div>
-<?php if($isPrincipalLetter): ?><a class="letter-back-link letter-principal-back" href="surat_laporan.php">&larr; Kembali ke pilihan surat</a><?php endif; ?>
+<div class="topbar"><button class="sidebar-toggle" onclick="toggleSidebar()" aria-label="Buka navigasi"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg></button><div class="topbar-title"><h2><?= report_e($report['title']) ?></h2><span class="breadcrumb"><a href="global.php?unit=<?= report_e($reportScopeQuery) ?>">Laporan Global</a> / <?= report_e($registry[$template]['label']) ?></span></div><div class="clock-badge" id="liveClock">--:--:--</div></div>
 <section class="main-card class-recap-card recap-report-shell report-template-shell report-table-<?= report_e($templateFilterClass) ?>">
-<div class="recap-report-header"><div class="recap-report-copy"><span class="recap-class-overline"><?= $isPrincipalLetter ? 'Surat Laporan' : 'Laporan Global' ?></span><h1><?= report_e($report['title']) ?></h1><?php if($globalScope && $applied && !isset($report['error'])): ?><p class="report-period-caption"><?= report_e($periodCaption) ?></p><?php elseif($isPrincipalLetter): ?><p><?= report_e($report['subtitle']) ?> · <?= number_format($totalRows) ?> <?= report_e($paginationUnit) ?> hasil filter.</p><?php endif; ?><?php if($globalScope): ?><?= global_report_selector($koneksi,$reportUnitId,$_GET,'template.php',false) ?><?php endif; ?></div>
+<div class="recap-report-header"><div class="recap-report-copy"><span class="recap-class-overline">Laporan Global</span><h1><?= report_e($report['title']) ?></h1><?php if($globalScope && $applied && !isset($report['error'])): ?><p class="report-period-caption"><?= report_e($periodCaption) ?></p><?php endif; ?><?php if($globalScope): ?><?= global_report_selector($koneksi,$reportUnitId,$_GET,'template.php',false) ?><?php endif; ?></div>
 <?php require __DIR__.'/../includes/global_report_filter_form.php'; ?>
 </div>
 <?php if($globalScope): ?>
 <div class="report-preview-placeholder" data-report-placeholder<?= $applied ? ' hidden' : '' ?>>
   <h2 data-report-placeholder-label>Pilih filter, lalu klik Tampilkan Rekap.</h2>
-  <div class="report-skeleton" aria-hidden="true">
-    <?php for($row=0;$row<4;$row++): ?>
-    <div class="report-skeleton-row"><span></span><span></span><span></span><span></span></div>
-    <?php endfor; ?>
-  </div>
+  <?php require_once __DIR__.'/../includes/report_skeleton.php'; report_skeleton_rows(); ?>
 </div>
 <?php endif; ?>
 <?php if($applied): ?>

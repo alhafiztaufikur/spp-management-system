@@ -63,13 +63,21 @@ function report_evidence_notes(array $report,string $template,array $f): array {
     if(array_filter($report['rows'],static fn($r)=>!empty($r['_incomplete'])))$notes[]='Total kewajiban hanya mencakup nominal yang diketahui';
     $report['notes']=array_values(array_unique($notes));return $report;
 }
+function report_debt_nis_condition(mysqli $db,array $nis,string $column): string {
+    if(!$nis)return '';
+    $quoted=array_map(static fn($value)=>"'".$db->real_escape_string((string)$value)."'",$nis);
+    return ' AND '.$column.' IN ('.implode(',',$quoted).')';
+}
+
 function report_annual_evidence(mysqli $db,array $f): array {
-    $category=$f['kategori'];$year=$f['tahun_ajaran'];$legacy=report_legacy_periods($db);$placements=[];$bills=[];
-    foreach(hp_rows($db,'SELECT p.*,y.label FROM siswa_tahun_ajaran p JOIN tahun_ajaran y ON y.id=p.tahun_ajaran_id AND y.unit_id=p.unit_id WHERE y.label=?',[$year]) as $p)if($p['status']!=='dibatalkan')$placements[$p['no_induk']]=$p;
+    $category=$f['kategori'];$year=$f['tahun_ajaran'];$placements=[];$bills=[];
+    $debtNis=array_keys($f['_debt_nis']??[]);
+    $legacy=$category==='psb'?[]:report_legacy_periods($db);
+    if($category!=='psb')foreach(hp_rows($db,'SELECT p.*,y.label FROM siswa_tahun_ajaran p JOIN tahun_ajaran y ON y.id=p.tahun_ajaran_id AND y.unit_id=p.unit_id WHERE y.label=?',[$year]) as $p)if($p['status']!=='dibatalkan')$placements[$p['no_induk']]=$p;
     if($category==='daftar_ulang')foreach(hp_rows($db,'SELECT t.*,COALESCE(SUM(d.jumlah),0) paid FROM tagihan_daftar_ulang t LEFT JOIN bayar_du d ON d.tagihan_daftar_ulang_id=t.id AND d.unit_id=t.unit_id WHERE t.tahun_ajaran_snapshot=? GROUP BY t.id',[$year]) as $b)$bills[$b['no_induk']]=$b;
-    $nativePsb=[];if($category==='psb')foreach(hp_rows($db,'SELECT NO_INDUK,SUM(U_PSB) paid FROM bayar GROUP BY NO_INDUK') as $p)$nativePsb[$p['NO_INDUK']]=(float)$p['paid'];
+    $nativePsb=[];if($category==='psb')foreach(hp_rows($db,'SELECT NO_INDUK,SUM(U_PSB) paid FROM bayar WHERE U_PSB<>0'.report_debt_nis_condition($db,$debtNis,'NO_INDUK').' GROUP BY NO_INDUK') as $p)$nativePsb[$p['NO_INDUK']]=(float)$p['paid'];
     $rows=[];$duCoverage=$category==='daftar_ulang'?du_psb_states($db,$year):[];
-    foreach(hp_rows($db,'SELECT s.*,mk.tingkat,mk.kode_rombel,mk.is_placeholder,mk.jenis,mk.nama_custom,mk.legacy_kind,mk.graduation_year FROM siswa s LEFT JOIN master_kelas mk ON mk.id=s.master_kelas_id WHERE s.legacy_pending=0') as $s){
+    foreach(hp_rows($db,'SELECT s.*,mk.tingkat,mk.kode_rombel,mk.is_placeholder,mk.jenis,mk.nama_custom,mk.legacy_kind,mk.graduation_year FROM siswa s LEFT JOIN master_kelas mk ON mk.id=s.master_kelas_id WHERE s.legacy_pending=0'.report_debt_nis_condition($db,$debtNis,'s.NO_INDUK')) as $s){
         if(($f['siswa_status']==='active'&&!(int)$s['is_active'])||($f['siswa_status']==='archived'&&(int)$s['is_active']))continue;
         $nis=$s['NO_INDUK'];if(!empty($f['_debt_only'])&&!empty($f['_debt_nis'])&&!isset($f['_debt_nis'][$nis]))continue;
         $source=lb_student($db,$nis);$native=$bills[$nis]??null;$placement=$placements[$nis]??null;$credit=$legacy['payments'][$nis]['daftar_ulang'][$year]??null;
@@ -303,11 +311,13 @@ function report_legacy_years(mysqli $db): array {
     return $years;
 }
 /** Stream and aggregate once per request/scope; keep exact source cents and stable identities. */
-function report_legacy_periods(mysqli $db,?array $onlyPeriods=null): array {
+function report_legacy_periods(mysqli $db,?array $onlyPeriods=null,array $onlyNis=[]): array {
     $profileStarted=microtime(true);
     static $cache=[];
     $revision=lop_ready($db)?(int)hp_one($db,'SELECT COALESCE(MAX(id),0) n FROM legacy_op_audit')['n']:0;
-    $key=$db->thread_id.':'.report_query_unit_id().':'.$revision.($onlyPeriods===null?'':':'.implode(',',$onlyPeriods));
+    sort($onlyNis,SORT_STRING);
+    $studentCondition=report_debt_nis_condition($db,$onlyNis,'s.NO_INDUK');
+    $key=$db->thread_id.':'.report_query_unit_id().':'.$revision.($onlyPeriods===null?'':':'.implode(',',$onlyPeriods)).($onlyNis?':nis:'.hash('sha256',serialize($onlyNis)):'');
     if(isset($cache[$key]))return $cache[$key];
     $out=['payments'=>[],'years'=>[]];
     $periodWhere=static function(string $table)use($db,$onlyPeriods):string{
@@ -337,11 +347,11 @@ function report_legacy_periods(mysqli $db,?array $onlyPeriods=null): array {
         }
     };
     if(lful_read_ready($db)){
-        $cursor=$db->query(hp_sql($db,"SELECT s.NO_INDUK,p.source_period,p.class_snapshot,i.category,i.source_column,i.amount FROM legacy_full_payments p JOIN legacy_full_items i ON i.payment_id=p.id AND i.unit_id=p.unit_id JOIN siswa s ON s.id=p.student_id AND s.unit_id=p.unit_id JOIN legacy_full_batches b ON b.id=p.batch_id AND b.unit_id=p.unit_id WHERE b.state='completed'".$periodWhere('legacy_full_payments')),MYSQLI_USE_RESULT);
+        $cursor=$db->query(hp_sql($db,"SELECT s.NO_INDUK,p.source_period,p.class_snapshot,i.category,i.source_column,i.amount FROM legacy_full_payments p JOIN legacy_full_items i ON i.payment_id=p.id AND i.unit_id=p.unit_id JOIN siswa s ON s.id=p.student_id AND s.unit_id=p.unit_id JOIN legacy_full_batches b ON b.id=p.batch_id AND b.unit_id=p.unit_id WHERE b.state='completed'".$periodWhere('legacy_full_payments').$studentCondition),MYSQLI_USE_RESULT);
         while($r=$cursor->fetch_assoc())$add($r,[['category'=>$r['category'],'source_column'=>$r['source_column'],'amount'=>$r['amount']]]);$cursor->free();
     }
     if(lop_ready($db)){
-        $cursor=$db->query(hp_sql($db,"SELECT s.NO_INDUK,p.source_period,p.class_snapshot,p.items FROM legacy_op_payments p JOIN legacy_op_owners o ON o.id=p.owner_id AND o.unit_id=p.unit_id JOIN siswa s ON s.id=o.student_id AND s.unit_id=o.unit_id JOIN legacy_full_batches b ON b.id=p.batch_id AND b.unit_id=p.unit_id WHERE b.state='completed' AND p.cancelled=0".$periodWhere('legacy_op_payments')),MYSQLI_USE_RESULT);
+        $cursor=$db->query(hp_sql($db,"SELECT s.NO_INDUK,p.source_period,p.class_snapshot,p.items FROM legacy_op_payments p JOIN legacy_op_owners o ON o.id=p.owner_id AND o.unit_id=p.unit_id JOIN siswa s ON s.id=o.student_id AND s.unit_id=o.unit_id JOIN legacy_full_batches b ON b.id=p.batch_id AND b.unit_id=p.unit_id WHERE b.state='completed' AND p.cancelled=0".$periodWhere('legacy_op_payments').$studentCondition),MYSQLI_USE_RESULT);
         while($r=$cursor->fetch_assoc())$add($r,json_decode($r['items'],true,512,JSON_THROW_ON_ERROR));$cursor->free();
     }
     if(getenv('SPP_REQUEST_METRICS')==='1')$GLOBALS['report_read_phases'][]=['phase'=>'legacy_periods','ms'=>(microtime(true)-$profileStarted)*1000];

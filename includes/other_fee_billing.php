@@ -61,15 +61,27 @@ function ofb_credits(mysqli $db): array {
 }
 function ofb_legacy_paid(mysqli $db,int $billId): int {$sum=0;foreach(ofb_credits($db) as $r)if((int)$r['bill_id']===$billId)$sum+=ofb_cents($r['amount']);return $sum;}
 
+/** Read native allocations and revalidated Legacy credits for all visible bills in cents. */
+function ofb_paid_totals(mysqli $db,int $exclude=0): array {
+    static $cache=[];
+    $key=null;
+    if(PHP_SAPI!=='cli'&&($_SERVER['REQUEST_METHOD']??'GET')==='GET'){
+        $key=hp_connection_key($db).':'.$db->query('SELECT current_unit_id()')->fetch_row()[0].':'.$exclude.':'.($GLOBALS['ofb_generation'][$db->thread_id]??0);
+        if(isset($cache[$key]))return $cache[$key];
+    }
+    $totals=[];
+    foreach(hp_rows($db,'SELECT tagihan_biaya_lain_id bill_id,SUM(nominal_snapshot) amount FROM bayar_biaya_lain WHERE tagihan_biaya_lain_id IS NOT NULL AND bayar_id<>? GROUP BY tagihan_biaya_lain_id',[$exclude]) as $row){
+        $totals[(int)$row['bill_id']]=ofb_cents($row['amount']);
+    }
+    foreach(ofb_credits($db) as $row)$totals[$row['bill_id']]=($totals[$row['bill_id']]??0)+ofb_cents($row['amount']);
+    if($key!==null)$cache[$key]=$totals;
+    return $totals;
+}
+
 /** Lock the bill first; all native writers use the same lock order. */
 function ofb_paid(mysqli $db,int $billId,int $exclude=0,bool $lock=false): float {
-    static $readCache=[];
     if(!$lock&&PHP_SAPI!=='cli'&&($_SERVER['REQUEST_METHOD']??'GET')==='GET'){
-        $key=hp_connection_key($db).':'.$db->query('SELECT current_unit_id()')->fetch_row()[0].':'.$exclude.':'.($GLOBALS['ofb_generation'][$db->thread_id]??0);
-        if(!isset($readCache[$key])){
-            $totals=[];foreach(hp_rows($db,'SELECT tagihan_biaya_lain_id bill_id,SUM(nominal_snapshot) amount FROM bayar_biaya_lain WHERE tagihan_biaya_lain_id IS NOT NULL AND bayar_id<>? GROUP BY tagihan_biaya_lain_id',[$exclude]) as $r)$totals[(int)$r['bill_id']]=ofb_cents($r['amount']);
-            foreach(ofb_credits($db) as $r)$totals[$r['bill_id']]=($totals[$r['bill_id']]??0)+ofb_cents($r['amount']);$readCache[$key]=$totals;
-        }return ($readCache[$key][$billId]??0)/100.0;
+        return (ofb_paid_totals($db,$exclude)[$billId]??0)/100.0;
     }
     $sql='SELECT bayar_id,nominal_snapshot FROM bayar_biaya_lain WHERE tagihan_biaya_lain_id=?'.($lock?' FOR UPDATE':'');
     $sum=ofb_legacy_paid($db,$billId);foreach(hp_rows($db,$sql,[$billId]) as $r)if((int)$r['bayar_id']!==$exclude)$sum+=ofb_cents($r['nominal_snapshot']);return $sum/100;

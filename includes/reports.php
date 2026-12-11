@@ -12,6 +12,7 @@ require_once __DIR__.'/legacy_full_read.php';
 require_once __DIR__.'/global_report_evidence.php';
 require_once __DIR__.'/report_psb.php';
 require_once __DIR__.'/billing_history_presentation.php';
+require_once __DIR__.'/principal_report_data.php';
 
 /** Read-only queries use the verified unit projection so composite indexes remain usable. */
 function report_scoped_query(mysqli $db,string $sql,int $mode=MYSQLI_STORE_RESULT): mysqli_result|bool {return $db->query(hp_sql($db,$sql),$mode);}
@@ -815,11 +816,10 @@ function report_billing_history_component_columns(array $groups): array {
 function report_billing_history_data(mysqli $db,array $f):array{
     require_once __DIR__.'/student_out.php';
     $profileStarted=microtime(true);
-    $legacyPayments=report_legacy_periods($db)['payments'];
+    $debtNis=array_keys($f['_debt_nis']??[]);
+    $legacyPayments=report_legacy_periods($db,null,$debtNis)['payments'];
     $rows=[];$existing=[];$studentWhere=report_student_status_where($f);
-    if(!empty($f['_debt_only'])&&!empty($f['_debt_nis'])){
-        $studentWhere.=' AND s.NO_INDUK IN ('.implode(',',array_map(static fn($nis)=>"'".$db->real_escape_string((string)$nis)."'",array_keys($f['_debt_nis']))).')';
-    }
+    $studentWhere.=report_debt_nis_condition($db,$debtNis,'s.NO_INDUK');
     $beforeYearWhere=static function(string $column)use($f):string {
         if(empty($f['_debt_only'])||($f['_debt_before']??null)===null)return '';
         return " AND ($column IS NULL OR $column NOT REGEXP '^[0-9]{4}/[0-9]{4}$' OR CAST(LEFT($column,4) AS UNSIGNED)<".(int)$f['_debt_before'].')';
@@ -830,7 +830,7 @@ function report_billing_history_data(mysqli $db,array $f):array{
         $outPeriod=$outComponent==='du'?($row['tahun_ajaran']??''):($row['periode_code']??'');
         if($outComponent&&$outPeriod!==''&&isset($row['tagihan'],$row['terbayar'])&&(float)$row['tagihan']>.001&&(float)$row['terbayar']<=.001&&sout_period_blocked($db,(string)$row['nis'],$outComponent,$outPeriod,(int)($row['unit_id']??unit_active_id()))){$row['status']='Dibatalkan';$row['sisa']=0.0;}
         // Index issued identities before display filters, including cancelled bills.
-        if(!isset($row['_read_count'])&&isset($legacyPayments[$row['nis']??'']))$existing[report_billing_identity($row)]=true;
+        if(empty($f['_debt_only'])&&!isset($row['_read_count'])&&isset($legacyPayments[$row['nis']??'']))$existing[report_billing_identity($row)]=true;
         if(!empty($f['_debt_only'])){
             if(max(0,(float)($row['sisa']??0))<=.001||in_array((string)($row['status']??''),['Dibatalkan','Potongan Penuh','Tercakup Uang PSB'],true))return;
             if(!empty($f['_debt_nis'])&&!isset($f['_debt_nis'][(string)($row['nis']??'')]))return;
@@ -854,7 +854,10 @@ function report_billing_history_data(mysqli $db,array $f):array{
         if(report_filter_rows([$row],$f)){if($sink)$sink($row);else $rows[]=$row;}
     };
     $psbFilters=$f;$psbFilters['kategori']='psb';$psbFilters['status']='';unset($psbFilters['_multi']['status']);
-    foreach(report_annual_evidence($db,$psbFilters)['rows'] as $item){
+    if(!empty($f['_debt_only']))$GLOBALS['lb_report_psb_only'][$db->thread_id]=true;
+    try{$psbRows=report_annual_evidence($db,$psbFilters)['rows'];}
+    finally{if(!empty($f['_debt_only']))unset($GLOBALS['lb_report_psb_only'][$db->thread_id]);}
+    foreach($psbRows as $item){
         if(($item['tagihan']??0)<=.001&&$item['terbayar']<=.001)continue;
         $append($item+['komponen'=>'Uang PSB','komponen_key'=>'psb','tahun_ajaran'=>'','legacy_without_academic_year'=>true,'tanggal_perkiraan'=>false]);
     }
@@ -878,8 +881,13 @@ function report_billing_history_data(mysqli $db,array $f):array{
             $append(['nis'=>$p['no_induk'],'nis_diknas'=>$p['NO_induk_diknas']??'','nama'=>$p['NAMA'],'kelas'=>$p['kelas_rombel_snapshot']?:$p['kelas'],'master_kelas_id'=>$p['master_kelas_id']??0,'tingkat'=>$p['kelas'],'komponen'=>'Daftar Ulang','komponen_key'=>'daftar_ulang','periode'=>$cy['label'],'tahun_ajaran'=>$cy['label'],'tanggal_dibuat'=>$p['created_at']??'','tagihan'=>null,'terbayar'=>0.0,'sisa'=>0.0,'status'=>'Tercakup PSB']);
         }
     }
-    $otherSql="SELECT t.id bill_id,t.obligation_period,t.origin,t.no_induk nis,s.NO_induk_diknas nis_diknas,s.NAMA nama,t.kelas_rombel_snapshot kelas,t.master_kelas_id,mk.tingkat,t.master_biaya_lain_id,t.nama_snapshot,t.nominal_tagihan tagihan,t.status bill_status,t.created_at,COALESCE(d.terbayar,0) terbayar FROM tagihan_biaya_lain t JOIN siswa s ON s.NO_INDUK=t.no_induk AND s.unit_id=t.unit_id LEFT JOIN master_kelas mk ON mk.id=t.master_kelas_id LEFT JOIN (SELECT tagihan_biaya_lain_id,SUM(nominal_snapshot) terbayar FROM bayar_biaya_lain GROUP BY tagihan_biaya_lain_id) d ON d.tagihan_biaya_lain_id=t.id WHERE 1=1$studentWhere";
-    foreach(report_scoped_query($db,hp_sql($db,$otherSql)) as $item){$item['terbayar']=ofb_paid($db,(int)$item['bill_id']);$time=strtotime((string)$item['created_at']);$periodProof=report_source_period((string)($item['obligation_period']??''));$yearLabel=$periodProof!==null?$periodProof['year']:($time?du_academic_year_label((int)date('m',$time),(int)date('Y',$time)):'');$bill=(float)$item['tagihan'];$paid=(float)$item['terbayar'];$append(['nis'=>$item['nis'],'nis_diknas'=>$item['nis_diknas']??'','nama'=>$item['nama'],'kelas'=>$item['kelas']?:class_label($item),'master_kelas_id'=>$item['master_kelas_id']??0,'tingkat'=>$item['tingkat']??'','komponen'=>$item['nama_snapshot'],'komponen_key'=>'biaya_lain:'.(int)$item['master_biaya_lain_id'],'periode'=>$item['obligation_period']?:($time?'Diterbitkan '.report_date_label(date('Y-m-d',$time)):'Diterbitkan'),'periode_code'=>$periodProof['key']??'','legacy_without_academic_year'=>$item['origin']==='legacy'&&$yearLabel==='','tahun_ajaran'=>$yearLabel,'tanggal_dibuat'=>$item['created_at'],'tagihan'=>$bill,'terbayar'=>$paid,'sisa'=>max(0,$bill-$paid),'status'=>report_billing_status($bill,$paid,$item['bill_status'])]);}
+    $otherSql="SELECT t.id bill_id,t.obligation_period,t.origin,t.no_induk nis,s.NO_induk_diknas nis_diknas,s.NAMA nama,t.kelas_rombel_snapshot kelas,t.master_kelas_id,mk.tingkat,t.master_biaya_lain_id,t.nama_snapshot,t.nominal_tagihan tagihan,t.status bill_status,t.created_at FROM tagihan_biaya_lain t JOIN siswa s ON s.NO_INDUK=t.no_induk AND s.unit_id=t.unit_id LEFT JOIN master_kelas mk ON mk.id=t.master_kelas_id WHERE 1=1$studentWhere";
+    $otherPaid=null;
+    foreach(report_scoped_query($db,hp_sql($db,$otherSql)) as $item){
+        $otherPaid??=ofb_paid_totals($db);
+        $paid=($otherPaid[(int)$item['bill_id']]??0)/100.0;
+        $time=strtotime((string)$item['created_at']);$periodProof=report_source_period((string)($item['obligation_period']??''));$yearLabel=$periodProof!==null?$periodProof['year']:($time?du_academic_year_label((int)date('m',$time),(int)date('Y',$time)):'');$bill=(float)$item['tagihan'];$append(['nis'=>$item['nis'],'nis_diknas'=>$item['nis_diknas']??'','nama'=>$item['nama'],'kelas'=>$item['kelas']?:class_label($item),'master_kelas_id'=>$item['master_kelas_id']??0,'tingkat'=>$item['tingkat']??'','komponen'=>$item['nama_snapshot'],'komponen_key'=>'biaya_lain:'.(int)$item['master_biaya_lain_id'],'periode'=>$item['obligation_period']?:($time?'Diterbitkan '.report_date_label(date('Y-m-d',$time)):'Diterbitkan'),'periode_code'=>$periodProof['key']??'','legacy_without_academic_year'=>$item['origin']==='legacy'&&$yearLabel==='','tahun_ajaran'=>$yearLabel,'tanggal_dibuat'=>$item['created_at'],'tagihan'=>$bill,'terbayar'=>$paid,'sisa'=>max(0,$bill-$paid),'status'=>report_billing_status($bill,$paid,$item['bill_status'])]);
+    }
     $sppSql="SELECT ts.no_induk nis,s.NO_induk_diknas nis_diknas,s.NAMA nama,ts.kelas_rombel_snapshot kelas,ts.master_kelas_id,ts.tingkat_snapshot tingkat,ts.bulan,ts.tahun,ts.created_at tanggal_dibuat,ts.nominal_tagihan tagihan,ts.status bill_status,ta.label tahun_ajaran,COALESCE(a.terbayar,0) terbayar FROM tagihan_spp ts JOIN siswa s ON s.NO_INDUK=ts.no_induk AND s.unit_id=ts.unit_id JOIN tahun_ajaran ta ON ta.id=ts.tahun_ajaran_id LEFT JOIN (SELECT a.tagihan_spp_id,SUM(CASE WHEN ab.status='active' THEN a.nominal_dari_bayar ELSE 0 END) terbayar FROM spp_alokasi a LEFT JOIN spp_alokasi_batch ab ON ab.id=a.batch_id GROUP BY a.tagihan_spp_id) a ON a.tagihan_spp_id=ts.id WHERE 1=1$studentWhere";
     $sppSql.=$beforeYearWhere('ta.label');
     if(!empty($GLOBALS['report_history_monthly_reader'][$db->thread_id])){
@@ -906,30 +914,45 @@ function report_billing_history_data(mysqli $db,array $f):array{
 function report_academic_year_start(string $label):?int{
     return preg_match('/^(\d{4})\/\d{4}$/',trim($label),$match)?(int)$match[1]:null;
 }
-function report_student_debt_groups(mysqli $db,array $filters,string $beforeAcademicYear='',array $targetNis=[],string $asOfDate=''):array{
+function report_student_debt_groups(mysqli $db,array $filters,string $beforeAcademicYear='',array $targetNis=[],string $asOfDate='',?callable $rosterMatch=null):array{
+    $unit=report_query_unit_id();
+    if($unit!==0&&isset($filters['_debt_recipients'])&&empty($filters['_debt_recipients'][$unit]))return [];
     if (($GLOBALS['app_unit_id']??1)===0){
-        $rows=[];try{foreach([1,2,3] as $owner){unit_set_context($db,$owner);$part=report_student_debt_groups($db,$filters,$beforeAcademicYear,$targetNis,$asOfDate);foreach($part as &$r)$r['unit_id']=$owner;unset($r);$rows=array_merge($rows,$part);}}finally{unit_set_context($db,0);}return $rows;
+        $rows=[];try{foreach([1,2,3] as $owner){unit_set_context($db,$owner);$part=report_student_debt_groups($db,$filters,$beforeAcademicYear,$targetNis,$asOfDate,$rosterMatch);foreach($part as &$r)$r['unit_id']=$owner;unset($r);$rows=array_merge($rows,$part);}}finally{unit_set_context($db,0);}return $rows;
     }
 
     $sourceFilters=$filters;
     $sourceFilters['komponen_tagihan']='';unset($sourceFilters['_multi']['komponen_tagihan']);
     $sourceFilters['status']='';unset($sourceFilters['_multi']['status']);
-    $currentStudents=[];
-    if($asOfDate!==''){
-        $sourceFilters['kelas']='';unset($sourceFilters['_multi']['kelas']);
-        $result=report_scoped_query($db,'SELECT s.NO_INDUK,s.unit_id,s.NAMA,s.NO_induk_diknas,s.KELAS,s.master_kelas_id,s.is_active,mk.tingkat,mk.kode_rombel,mk.is_placeholder FROM siswa s LEFT JOIN master_kelas mk ON mk.id=s.master_kelas_id WHERE s.legacy_pending=0');
-        while($student=$result->fetch_assoc()){
-            $student['tingkat']=(int)($student['tingkat']??$student['KELAS']);
-            $student['kelas']=$student['master_kelas_id']?class_label($student):(string)$student['KELAS'];
-            $currentStudents[$student['NO_INDUK']]=$student;
-        }
-    }
     $targetMap=[];
     foreach($targetNis as $nis){$nis=trim((string)$nis);if($nis!=='')$targetMap[$nis]=true;}
     if($targetMap){
         $sourceFilters['q']='';
         $sourceFilters['kelas']='';unset($sourceFilters['_multi']['kelas']);
         $sourceFilters['siswa_status']='all';
+    }
+    if(isset($filters['_debt_recipients'])){
+        $recipients=$filters['_debt_recipients'][$unit];
+        $targetMap=$targetMap?array_intersect_key($targetMap,$recipients):$recipients;
+        if(!$targetMap)return [];
+    }
+    $currentStudents=[];
+    $boundRoster=$asOfDate!==''&&!empty($filters['_debt_current_roster']);
+    if($asOfDate!==''){
+        $sourceFilters['kelas']='';unset($sourceFilters['_multi']['kelas']);
+        $studentStatus=$boundRoster?report_student_status_where($sourceFilters):'';
+        $result=report_scoped_query($db,'SELECT s.id,s.NO_INDUK,s.unit_id,s.NAMA,s.NO_induk_diknas,s.KELAS,s.master_kelas_id,s.is_active,mk.tingkat,mk.kode_rombel,mk.is_placeholder,mk.jenis,mk.nama_custom,mk.legacy_kind,mk.graduation_year FROM siswa s LEFT JOIN master_kelas mk ON mk.id=s.master_kelas_id WHERE s.legacy_pending=0'.$studentStatus.report_debt_nis_condition($db,array_keys($targetMap),'s.NO_INDUK'));
+        while($student=$result->fetch_assoc()){
+            $student['tingkat']=(int)($student['tingkat']??$student['KELAS']);
+            $student['kelas']=$student['master_kelas_id']?class_label($student):(string)$student['KELAS'];
+            if($boundRoster&&!report_class_matches_row($filters,$student))continue;
+            if($rosterMatch!==null&&!$rosterMatch($student))continue;
+            $currentStudents[$student['NO_INDUK']]=$student;
+        }
+        if($boundRoster){
+            if(!$currentStudents)return [];
+            $targetMap=array_fill_keys(array_keys($currentStudents),true);
+        }
     }
     $targetStart=report_academic_year_start($beforeAcademicYear);
     $asOfAcademicStart=$asOfDate!==''
@@ -943,7 +966,22 @@ function report_student_debt_groups(mysqli $db,array $filters,string $beforeAcad
     $sourceFilters['_debt_before']=$targetStart;$sourceFilters['_debt_as_of']=$asOfDate;
     $sourceFilters['_debt_as_of_year']=$asOfAcademicStart;
     $groups=[];
-    foreach(report_billing_history_data($db,$sourceFilters)['rows'] as $row){
+    $thread=$db->thread_id;
+    $boundedEvidence=$boundRoster||isset($filters['_debt_recipients'])||$targetMap!==[];
+    $previousEvidence=$GLOBALS['lb_report_students'][$thread]??null;
+    if($boundedEvidence){
+        $numbers=array_map('strval',array_keys($targetMap));
+        sort($numbers,SORT_STRING);
+        $GLOBALS['lb_report_students'][$thread]=['numbers'=>$numbers,'key'=>hash('sha256',serialize($numbers))];
+    }
+    try{$debtRows=report_billing_history_data($db,$sourceFilters)['rows'];}
+    finally{
+        if($boundedEvidence){
+            if($previousEvidence===null)unset($GLOBALS['lb_report_students'][$thread]);
+            else $GLOBALS['lb_report_students'][$thread]=$previousEvidence;
+        }
+    }
+    foreach($debtRows as $row){
         $nis=(string)($row['nis']??'');
         if($targetMap&&!isset($targetMap[$nis]))continue;
         if($asOfDate!==''&&in_array((string)($row['komponen_key']??''),['spp','komite'],true)
@@ -963,7 +1001,7 @@ function report_student_debt_groups(mysqli $db,array $filters,string $beforeAcad
             $groups[$nis]=[
                 'nis'=>$nis,
                 'unit_id'=>(int)($currentStudents[$nis]['unit_id']??0),
-                'nis_diknas'=>(string)($row['nis_diknas']??''),
+                'nis_diknas'=>(string)($boundRoster?($currentStudents[$nis]['NO_induk_diknas']??''):($row['nis_diknas']??'')),
                 'nama'=>(string)($currentStudents[$nis]['NAMA']??$row['nama']??''),
                 'kelas'=>(string)($currentStudents[$nis]['kelas']??$row['kelas']??'Belum diatur'),
                 'master_kelas_id'=>(int)($currentStudents[$nis]['master_kelas_id']??$row['master_kelas_id']??0),
@@ -973,6 +1011,9 @@ function report_student_debt_groups(mysqli $db,array $filters,string $beforeAcad
                 'total_tunggakan'=>0.0,
                 'items'=>[],
             ];
+            if(!empty($filters['_principal_letter'])){
+                $groups[$nis]['student_id']=(int)$currentStudents[$nis]['id'];
+            }
         }
         $groups[$nis]['known_count']=($groups[$nis]['known_count']??0)+($row['tagihan']!==null?1:0);
         $groups[$nis]['total_tagihan']+=(float)($row['tagihan']??0);
@@ -1028,7 +1069,7 @@ function report_principal_debt_data(mysqli $db,array $filters):array{
         'subtitle'=>'Tunggakan sampai '.report_date_label($today),
         'as_of_date'=>$today,
         'columns'=>[['kelas','Kelas/Rombel'],['jumlah_siswa','Siswa Menunggak'],['total_tunggakan','Total Tunggakan','money']],
-        'rows'=>report_principal_debt_rows(report_student_debt_groups($db,$filters,'',[],$today)),
+        'rows'=>report_principal_debt_rows(report_principal_debt_students($db,$filters,$today)),
     ];
 }
 function report_principal_scope_label(array $filters,array $classes):string{
@@ -1217,7 +1258,7 @@ function report_build_scoped(mysqli $db,string $template,array $filters):array{
         $combined=null;
         $categoryLabels=in_array($template,['status','per-item'],true)?report_categories($db):[];
         if(in_array($template,['penerimaan','setoran'],true))payment_time_index($db);
-        if(in_array($template,['status','spp-tahunan','per-item','riwayat-tagihan','tunggakan-siswa'],true))lb_cache($db);
+        if(in_array($template,['status','spp-tahunan','per-item','riwayat-tagihan'],true))lb_cache($db);
         try {
             foreach([1,2,3] as $owner){
                 if(($filters['student_unit']??0)>0&&(int)$filters['student_unit']!==$owner)continue;

@@ -7,60 +7,71 @@ require_once __DIR__.'/../includes/global_report_ui.php';
 require_once __DIR__.'/../includes/global_report_print.php';
 require_once __DIR__.'/../includes/global_report_matrix.php';
 $globalScope=in_array($_GET['template']??'',global_report_templates(),true);
+$isPrincipal=($_GET['template']??'')==='tunggakan-siswa';
 $unitChoice=global_report_validate_choice($_GET['unit']??'');
-$reportUnitId=$globalScope?global_report_scope($koneksi,$_GET):unit_report_scope($koneksi,$unitChoice);
+$reportUnitId=$globalScope?global_report_scope($koneksi,$_GET)
+    :($isPrincipal?report_principal_unit_scope($koneksi,$unitChoice):unit_report_scope($koneksi,$unitChoice));
 $reportScopeQuery=$globalScope?global_report_unit_value($reportUnitId):($reportUnitId===0?'all':'active');
 $registry=report_registry();$template=(string)($_GET['template']??'');if(!isset($registry[$template])){http_response_code(404);exit('Template tidak ditemukan.');}
 // Authentication/bootstrap have persisted their session updates. Global exports only read
 // the validated context from here, so rendering must not block this account's other tabs.
-if($globalScope&&session_status()===PHP_SESSION_ACTIVE)session_write_close();
+if(($globalScope||$isPrincipal)&&session_status()===PHP_SESSION_ACTIVE)session_write_close();
 $format=(string)($_GET['format']??'preview');if(!in_array($format,['preview','print','pdf','excel'],true))$format='preview';
 if($globalScope&&($format==='print'||($_GET['preview_action']??'')==='print')){$format='pdf';$_GET['download']='0';}
 $excelDownload=$format==='excel'&&($_GET['download']??'')==='1';
-if($format==='pdf'){require_once __DIR__.'/../includes/pdf.php';require_pdf_library();}
+if($isPrincipal&&$format!=='excel'&&!in_array($_GET['mode']??'filtered',['filtered','class','all','harian'],true)){
+    http_response_code(400);exit('Pilihan surat tidak dikenali.');
+}
+$isPrincipalDetail=$isPrincipal&&$format==='excel'&&($_GET['view']??'')==='detail';
+if($format==='pdf'&&!$isPrincipal){require_once __DIR__.'/../includes/pdf.php';require_pdf_library();}
 require_once __DIR__.'/../includes/report_artifact.php';report_perf_mark('validate');
 if($globalScope)$koneksi->begin_transaction(MYSQLI_TRANS_START_READ_ONLY|MYSQLI_TRANS_START_WITH_CONSISTENT_SNAPSHOT);
-$filters=report_filters($koneksi,$_GET);report_perf_mark('filter');if($template==='riwayat-tagihan'&&!isset($_GET['siswa_status']))$filters['siswa_status']='all';if(!isset($_GET['kategori'])&&$template==='penerimaan')$filters['kategori']='semua';if($template==='tunggakan-siswa'){$filters['q']='';if(($_GET['mode']??'')==='all'){$filters['kelas']='';unset($filters['_multi']['kelas']);}}
-require_once __DIR__.'/../includes/report_history_page.php';$historyPage=$template==='riwayat-tagihan'?report_history_page_data($koneksi,$filters,true):null;$report=$historyPage['report']??report_build($koneksi,$template,$filters);if($template==='riwayat-tagihan')$report['_billing_view']=billing_history_view($koneksi,$report,$filters);if(!empty($report['notes']))$report['subtitle'].=' · '.implode(' · ',$report['notes']);if($globalScope)$koneksi->commit();report_perf_mark('query_model');
+$principalClasses=$isPrincipal?report_principal_classes($koneksi):[];
+$filters=$isPrincipal?report_principal_filters($koneksi,$_GET,$principalClasses):report_filters($koneksi,$_GET);
+report_perf_mark('filter');if($template==='riwayat-tagihan'&&!isset($_GET['siswa_status']))$filters['siswa_status']='all';if(!isset($_GET['kategori'])&&$template==='penerimaan')$filters['kategori']='semua';
+require_once __DIR__.'/../includes/report_history_page.php';$historyPage=$template==='riwayat-tagihan'?report_history_page_data($koneksi,$filters,true):null;$report=$isPrincipalDetail?[]:($historyPage['report']??report_build($koneksi,$template,$filters));if($template==='riwayat-tagihan')$report['_billing_view']=billing_history_view($koneksi,$report,$filters);if(!empty($report['notes']))$report['subtitle'].=' · '.implode(' · ',$report['notes']);if($globalScope)$koneksi->commit();report_perf_mark('query_model');
 if($globalScope)$report=global_report_present($report,$template,$format==='excel'?'excel':'print');
 $periodCaption=$globalScope?global_report_period_caption($koneksi,$filters,$template):'';
 $matrix=$globalScope?global_report_matrix($report,$template,$reportUnitId):null;$generated=spp_date_label(new DateTimeImmutable('now'),true);$operator=(string)($_SESSION['admin_nama']??$_SESSION['admin_username']??'Pengguna');
-if($template==='tunggakan-siswa'&&$format==='excel'&&($_GET['view']??'')==='detail'){
-    $classId=report_class_filter_rombel_id($filters);
-    $selectedClass=null;
-    foreach($report['rows'] as $row)if((int)$row['master_kelas_id']===$classId){$selectedClass=$row;break;}
-    if($classId<=0||!$selectedClass){http_response_code(404);exit('Rombel tidak ditemukan pada cakupan laporan.');}
-    $students=report_student_debt_groups($koneksi,$filters,'',[],(string)$report['as_of_date']);
+if($isPrincipalDetail){
+    $requestedDetail=$_GET['detail']??('rombel:'.report_class_filter_rombel_id($filters));
+    $today=report_letter_today();
+    $detail=is_string($requestedDetail)?report_principal_detail($koneksi,$filters,$today,$requestedDetail):null;
+    if(!$detail){http_response_code(404);exit('Rombel tidak memiliki tunggakan pada cakupan laporan.');}
+    $selectedClass=$detail['row'];$students=$detail['students'];
     require_once __DIR__.'/../includes/excel.php';
-    $total=array_sum(array_column($students,'total_tunggakan'));
-    foreach($students as $index=>&$student){$student['no']=$index+1;$periods=[];foreach($student['items'] as $item){$period=trim((string)($item['periode']??''));if($period!=='')$periods[$period]=true;}$student['periods']=implode(', ',array_keys($periods));}unset($student);
+    $total=$selectedClass['total_tunggakan'];
+    foreach($students as $index=>&$student){$student['no']=$index+1;$student['periods']=implode(', ',report_principal_periods($student));}unset($student);
     $columns=[spp_excel_column('no','No','number'),spp_excel_column('nis','NIS'),spp_excel_column('nis_diknas','NIS Diknas'),spp_excel_column('nama','Nama Siswa'),spp_excel_column('periods','Periode Tagihan'),spp_excel_column('total_tunggakan','Jumlah Tunggakan','money')];
-    $doc=spp_excel_document('Rincian Tunggakan - '.$selectedClass['kelas'],$report['subtitle'],$reportUnitId,[['name'=>'Rincian Tunggakan','sections'=>[spp_excel_section('Siswa Menunggak',$columns,$students,[['label'=>'Total Tunggakan','value'=>$total]])]]]);
+    $doc=spp_excel_document('Rincian Tunggakan - '.$selectedClass['kelas'],'Tunggakan sampai '.report_date_label($today),$reportUnitId,[['name'=>'Rincian Tunggakan','sections'=>[spp_excel_section('Siswa Menunggak',$columns,$students,[['label'=>'Total Tunggakan','value'=>$total]])]]]);
     $query=$_GET;$query['download']='1';
-    spp_excel_respond($doc,$excelDownload,'rincian-tunggakan-rombel-'.$classId.'-'.date('Ymd-His'),'export_global.php?'.filter_build_query($query),'template.php?template=tunggakan-siswa&unit='.($reportUnitId===0?'all':'active'),count($students));
+    $back=$_GET;unset($back['format'],$back['download']);$back['detail']=$requestedDetail;$back['rekap']='1';
+    $query['unit']=$back['unit']=global_report_unit_value($reportUnitId);
+    $filename='rincian-tunggakan-rombel-'.$selectedClass['master_kelas_id'].'-'.date('Ymd-His');
+    spp_excel_respond($doc,$excelDownload,$filename,'export_global.php?'.filter_build_query($query),'template.php?'.filter_build_query($back),count($students));
 }
 if($format==='excel'){
     require_once __DIR__.'/../includes/excel.php';$doc=$matrix?global_report_matrix_excel($matrix,$report,$template,$reportUnitId):spp_excel_report_document($report,$template,$reportUnitId);
     if($globalScope)$doc['presentation']='global';
     if($globalScope){$doc['period_caption']=$periodCaption;$doc['subtitle']=$periodCaption;}
+    elseif($isPrincipal)$doc['subtitle'].=' | '.report_principal_scope_label($filters,$principalClasses);
     else{$filterText=spp_excel_filter_text($koneksi,$filters,$template);if($filterText!=='')$doc['subtitle'].=' | '.$filterText;}
     if($globalScope)$doc=global_report_clean_excel_document($doc,$template);
-    $query=$_GET;$query['download']='1';$back=$_GET;unset($back['format'],$back['download']);if($globalScope)$back['rekap']='1';
+    $query=$_GET;$query['download']='1';$back=$_GET;unset($back['format'],$back['download']);if($globalScope||$isPrincipal)$back['rekap']='1';
+    if($isPrincipal)$query['unit']=$back['unit']=global_report_unit_value($reportUnitId);
     spp_excel_respond($doc,$excelDownload,$template.'-'.date('Ymd-His'),'export_global.php?'.filter_build_query($query),'template.php?'.filter_build_query($back),$matrix?count($matrix['rows']):($template==='riwayat-tagihan'?count(report_history_groups($report)):count($report['rows'])));
 }
-if($template==='tunggakan-siswa'&&in_array($format,['preview','print','pdf'],true)){
+if($isPrincipal){
     require_once __DIR__.'/../includes/report_letters.php';
     $today=$report['as_of_date']??report_letter_today();
     $letterRows=$report['rows'];
-    $letterMode=(string)($_GET['mode']??'filtered');
-    if(!in_array($letterMode,['filtered','class','all','harian'],true)){
-        http_response_code(400);exit('Pilihan surat tidak dikenali.');
-    }
-    $letterHtml=report_principal_letter_html($letterRows,$today,report_principal_scope_label($filters,report_classes($koneksi)));
+    if(!$letterRows){http_response_code(404);exit('Tidak ada tunggakan pada pilihan ini. Pilih cakupan lain untuk membuat surat.');}
+    $letterHtml=report_principal_letter_html($letterRows,$today,report_principal_scope_label($filters,$principalClasses));
     if($format!=='pdf'){
         require_once __DIR__.'/../includes/report_preview.php';
         $downloadQuery=$_GET;$downloadQuery['format']='pdf';$downloadQuery['download']='1';unset($downloadQuery['preview_action']);
-        $backQuery=$_GET;unset($backQuery['format'],$backQuery['download'],$backQuery['preview_action']);if($globalScope)$backQuery['rekap']='1';
+        $backQuery=$_GET;unset($backQuery['format'],$backQuery['download'],$backQuery['preview_action']);$backQuery['rekap']='1';
+        $downloadQuery['unit']=$backQuery['unit']=global_report_unit_value($reportUnitId);
         render_report_pdf_preview($letterHtml,[
             'title'=>$report['title'],
             'subtitle'=>$report['subtitle'],
@@ -73,18 +84,23 @@ if($template==='tunggakan-siswa'&&in_array($format,['preview','print','pdf'],tru
             'auto_print'=>false,
         ]);
     }
-    $options=new \Dompdf\Options();
-    $options->set('isRemoteEnabled',false);
-    $options->set('isHtml5ParserEnabled',true);
-    $options->setDefaultMediaType('print');
-    $options->setChroot(realpath(__DIR__.'/..'));
-    $pdf=new \Dompdf\Dompdf($options);
-    $pdf->loadHtml($letterHtml,'UTF-8');
-    $pdf->setPaper('A4','portrait');
-    $pdf->render();
-    header('Cache-Control: no-store, private');
-    $pdf->stream('surat-tunggakan-kepala-sekolah-'.str_replace('-','',$today).'.pdf',['Attachment'=>($_GET['download']??'')==='1']);
-    exit;
+    $artifact=report_artifact_get(['route'=>'principal-letter','unit'=>$reportUnitId],
+        ['document'=>hash('sha256',$letterHtml)],'pdf',static function()use($letterHtml){
+            require_once __DIR__.'/../includes/pdf.php';
+            require_pdf_library();
+            $options=new \Dompdf\Options();
+            $options->set('isRemoteEnabled',false);
+            $options->set('isHtml5ParserEnabled',true);
+            $options->setDefaultMediaType('print');
+            $options->setChroot(realpath(__DIR__.'/..'));
+            $pdf=new \Dompdf\Dompdf($options);
+            $pdf->loadHtml($letterHtml,'UTF-8');
+            $pdf->setPaper('A4','portrait');
+            $pdf->render();
+            report_perf_mark('pdf');
+            return $pdf->output();
+        });
+    report_artifact_stream($artifact,'surat-tunggakan-kepala-sekolah-'.str_replace('-','',$today).'.pdf','pdf',($_GET['download']??'')==='1');
 }
 $isCashRecap=in_array($template,['setoran','kas-tabungan'],true);$isSavingsCashRecap=$template==='kas-tabungan';
 $billingGroups=$template==='riwayat-tagihan'?report_history_groups($report):[];
