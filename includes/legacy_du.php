@@ -47,16 +47,25 @@ function ldu_receipt_lines_sql(bool $compactRead=false,?string $paymentSource=nu
 }
 
 /** Per-slot read model for both old/new metadata. Recaps remain archive evidence. */
-function ldu_payment_items(mysqli $db,?int $owner=null,?array $owners=null): array {
+function ldu_payment_items(mysqli $db,?int $owner=null,?array $owners=null,bool $includeGrade=false): array {
     if($owners===[])return [];
     $where=" WHERE (p.source_table='bayar_du' OR JSON_SEARCH(p.items,'one','daftar_ulang',NULL,'$[*].category') IS NOT NULL)".($owner===null?'':' AND p.owner_id=?');$args=$owner===null?[]:[$owner];$out=[];
     if($owners!==null)$where.=' AND p.owner_id IN ('.implode(',',array_unique(array_map('intval',$owners))).')';
-    foreach(hp_rows($db,"SELECT p.id,p.unit_id,p.batch_id,p.owner_id,p.row_key,p.source_table,p.source_period,p.source_date,p.cancelled,p.items,b.source_id,s.backup_hash,COALESCE(JSON_UNQUOTE(JSON_EXTRACT(r.raw_data,'$.id')),JSON_UNQUOTE(JSON_EXTRACT(r.raw_data,'$.ID'))) source_record_id FROM legacy_op_payments p JOIN legacy_full_batches b ON b.id=p.batch_id AND b.unit_id=p.unit_id JOIN legacy_finance_sources s ON s.id=b.source_id AND s.unit_id=b.unit_id LEFT JOIN legacy_finance_rows r ON r.unit_id=p.unit_id AND r.source_id=b.source_id AND r.row_key=p.row_key$where",$args) as $p){
+    $sourceGrade=$includeGrade?", JSON_UNQUOTE(JSON_EXTRACT(r.raw_data,'$.th_ajaran')) AS raw_du_year,
+        JSON_UNQUOTE(JSON_EXTRACT(r.raw_data,'$.kelas_du')) AS raw_du_grade,
+        JSON_UNQUOTE(JSON_EXTRACT(r.raw_data,'$.U_KEGIATAN')) AS raw_du_amount":'';
+    foreach(hp_rows($db,"SELECT p.id,p.unit_id,p.batch_id,p.owner_id,p.row_key,p.source_table,p.source_period,p.source_date,p.cancelled,p.items,b.source_id,s.backup_hash,COALESCE(JSON_UNQUOTE(JSON_EXTRACT(r.raw_data,'$.id')),JSON_UNQUOTE(JSON_EXTRACT(r.raw_data,'$.ID'))) source_record_id$sourceGrade FROM legacy_op_payments p JOIN legacy_full_batches b ON b.id=p.batch_id AND b.unit_id=p.unit_id JOIN legacy_finance_sources s ON s.id=b.source_id AND s.unit_id=b.unit_id LEFT JOIN legacy_finance_rows r ON r.unit_id=p.unit_id AND r.source_id=b.source_id AND r.row_key=p.row_key$where",$args) as $p){
         foreach(json_decode($p['items'],true,512,JSON_THROW_ON_ERROR) as $item){if(($item['category']??'')!=='daftar_ulang')continue;
             $year=lb_payment_year(lma_item_period($item,(string)$p['source_period']));$column=(string)($item['column']??$item['source_column']??'');
             $key=$p['unit_id'].'|'.$p['owner_id'].'|'.$year;
+            $grade=trim((string)($item['migration']['du_grade']??''));
+            if($includeGrade && $grade==='' && !$p['cancelled'] && $column==='U_KEGIATAN'
+                && lma_year((string)$p['raw_du_year'])===$year && lb_amount($p['raw_du_amount'])===lf_cents($item['amount'])){
+                $grade=trim((string)$p['raw_du_grade']);
+            }
             $out[$key][]=['payment_id'=>(int)$p['id'],'unit_id'=>(int)$p['unit_id'],'source_id'=>(int)$p['source_id'],'source_hash'=>$p['backup_hash'],'source_row_key'=>$p['row_key'],'source_column'=>$column,'source_record_id'=>$item['migration']['source_record_id']??$p['source_record_id'],'year'=>$year,'amount_cents'=>lf_cents($item['amount']),'cancelled'=>(bool)$p['cancelled'],
-                'detail_key'=>hash('sha256',lf_json([$p['unit_id'],$p['backup_hash'],$p['row_key'],$column]))];
+                'detail_key'=>hash('sha256',lf_json([$p['unit_id'],$p['backup_hash'],$p['row_key'],$column]))]
+                + ($includeGrade ? ['du_grade'=>$grade] : []);
         }
     }foreach($out as &$traces)usort($traces,static fn($a,$b)=>strcmp($a['detail_key'],$b['detail_key']));unset($traces);return $out;
 }

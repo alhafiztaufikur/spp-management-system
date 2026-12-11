@@ -66,6 +66,35 @@ tidak boleh diterapkan. Metadata pembayaran otomasi versi 1–3 tetap dapat diba
 
 ## CLI
 
+Gunakan `--components=alumni_arrears` untuk membuat tagihan DU historis dari
+arsip yang sudah terpasang. Mode ini memproses satu tagihan per siswa dan tahun
+yang masih bersisa. Tarif menggunakan kelas dan tahun sumber. Potongan dari
+periode yang sama dipertahankan bila tersedia. Rekap `bayar_du` yang valid dapat
+menjadi kredit pembuka jika rincian penerimaan tidak tersedia. Kredit pembuka
+masuk perhitungan saldo tanpa menjadi struk atau penerimaan kas baru.
+
+Seluruh periode alumni yang terbukti berada di kelas 1 SD, 7 SMP, atau 10 SMA
+dicatat sebagai **Tercakup PSB**, termasuk ketika arsip tarif DU kosong.
+Statusnya ditampilkan pada Riwayat Daftar Ulang. Penerimaan historis tetap
+terbaca dan tagihan yang sudah ada dipertahankan.
+
+Jika catatan kelas berbeda, mode alumni mencocokkan empat digit awal NIS
+dengan tahun lulus, penempatan pada tahun lain, serta bukti tahun DU yang
+bersangkutan. Rekap kelas yang cocok tetap diperiksa terhadap kredit DU
+tercatat. Bukti yang cocok dapat menetapkan status lunas historis atau sisa
+tagihan. Untuk masa sekolah yang lebih pendek, gunakan dua penempatan lain
+atau cocokkan penempatan dan rekap periode DU dengan penempatan serta
+pembayaran terverifikasi di tahun bersebelahan. Jika penempatan lain
+tertinggal tepat satu tingkat, perlu penempatan kelas awal dan kecocokan
+rekap dengan penerimaan DU di tahun lain. Kelas DU pada bukti penerimaan
+dapat menguatkan rekap jika tahun kewajiban dan nominal komponennya cocok.
+Urutan penerimaan tetap mengikuti periode pada arsip.
+
+Jalankan `preview`, lalu `apply` dengan bukti restore dan `verify` pada target
+yang sama. Hasil memuat jumlah tagihan per tahun dan pengecualian. Status siswa
+dan tahun ajaran tetap berlaku. Penerbitan DU rutin tetap mengikuti kebijakan
+tahun ajaran berjalan dan satu tahun berikutnya.
+
 Rekening tertahan yang belum pernah digunakan dapat disahkan secara eksplisit
 melalui `--components=savings --unit=... --batch=... --settings=PRIVATE_JSON`.
 Objek `savings_fix` memuat `unit_id`, `batch_id`, `identity`, `source_hash`,

@@ -1214,63 +1214,26 @@ function paidDaftarUlangForContext(opt) {
 }
 
 function applyGraduatePaymentLock(opt) {
-  const graduateOnly = opt?.dataset.isGraduate === '1';
-  ['psb', 'spp', 'komite'].forEach(key => {
-    const input = document.getElementById(key + '-input');
+  const graduate = opt?.dataset.isGraduate === '1';
+  ['psb', 'spp', 'komite', 'potongan-spp'].forEach(key => {
+    const input = document.getElementById(key === 'potongan-spp' ? key : key + '-input');
     if (!input) return;
-    if (graduateOnly && !(window.sppPublishedBilling && (key === 'spp' || key === 'komite'))) {
+    const psbHasBalance = opt?.dataset.psbKnown === '1'
+      && datasetNumber(opt, 'total', 'psb') > datasetNumber(opt, 'paid', 'psb');
+    const lock = graduate && (key === 'potongan-spp'
+      || (key === 'psb' ? !psbHasBalance : !window.sppPublishedBilling));
+    if (lock) {
       input.value = paymentEntryAmount(input, '0');
       input.readOnly = true;
       input.classList.add('tbl-readonly');
       input.dataset.graduateLocked = '1';
-      input.title = 'Lulusan hanya dapat melunasi tunggakan SPP, Komite, dan Daftar Ulang.';
     } else if (input.dataset.graduateLocked === '1') {
       input.readOnly = false;
       input.classList.remove('tbl-readonly');
       delete input.dataset.graduateLocked;
-      input.removeAttribute('title');
+      input.removeAttribute('aria-readonly');
     }
   });
-  const discount = document.getElementById('potongan-spp');
-  if (discount) {
-    if (graduateOnly) {
-      discount.value = '0';
-      discount.readOnly = true;
-      discount.dataset.graduateLocked = '1';
-    } else if (discount.dataset.graduateLocked === '1') {
-      discount.readOnly = false;
-      delete discount.dataset.graduateLocked;
-    }
-  }
-  document.querySelectorAll('.biaya-lain-select').forEach(select => {
-    if (graduateOnly) {
-      select.value = '';
-      select.disabled = true;
-      select.dataset.graduateLocked = '1';
-    } else if (select.dataset.graduateLocked === '1') {
-      select.disabled = false;
-      delete select.dataset.graduateLocked;
-    }
-  });
-  document.querySelectorAll('.biaya-lain-nominal').forEach(input => {
-    if (graduateOnly) input.value = paymentEntryAmount(input, '0');
-    if (graduateOnly) {
-      input.readOnly = true;
-      input.dataset.graduateLocked = '1';
-    } else if (input.dataset.graduateLocked === '1') {
-      input.readOnly = false;
-      delete input.dataset.graduateLocked;
-    }
-  });
-  document.querySelectorAll('.btn-remove-biaya-lain').forEach(button => {
-    if (graduateOnly) { button.disabled = true; button.dataset.graduateLocked = '1'; }
-    else if (button.dataset.graduateLocked === '1') { button.disabled = false; delete button.dataset.graduateLocked; }
-  });
-  const addButton = document.getElementById('btn-add-biaya-lain');
-  if (addButton) {
-    if (graduateOnly) { addButton.disabled = true; addButton.dataset.graduateLocked = '1'; }
-    else if (addButton.dataset.graduateLocked === '1') { delete addButton.dataset.graduateLocked; }
-  }
 }
 
 function selectedBiayaLainSummary() {
@@ -1367,6 +1330,7 @@ function applyStudentPaymentDetails(opt) {
   refreshPublishedSppUi(opt);
   refreshAnnualPaymentState(opt);
   refreshDaftarUlangMasterWarning(opt);
+  applyGraduatePaymentLock(opt);
   refreshBiayaLainOptions();
   document.querySelectorAll('.biaya-lain-row').forEach(row => refreshBiayaLainRow(row, true));
   updateTotal();
@@ -2727,7 +2691,8 @@ function biayaLainBillsForSelectedStudent() {
   try {
     const bills = JSON.parse(opt.dataset.biayaLainBills || '[]');
     const choices=opt.dataset.otherFeeChoicesLoaded==='1'?(Array.isArray(bills)?bills:[]):[...(window.sppOtherFeeMasters||[]),...(Array.isArray(bills)?bills:[])];
-    return choices.filter((choice,index,all)=>all.findIndex(other=>String(other.id)===String(choice.id))===index);
+    return choices.filter((choice,index,all)=>(opt.dataset.isGraduate !== '1' || !choice.optional)
+      && all.findIndex(other=>String(other.id)===String(choice.id))===index);
   } catch (_) {
     return [];
   }

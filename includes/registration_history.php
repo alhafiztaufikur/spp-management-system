@@ -87,7 +87,9 @@ function registration_active_sql(array $f, ?mysqli $db=null, ?array $selection=n
             WHERE od.tagihan_daftar_ulang_id=tdu.id AND od.unit_id=tdu.unit_id".$ownerWhere."),0) operator_paid";
     }
     $sql="SELECT tdu.unit_id,tdu.id tagihan_id,tdu.no_induk,ta.label th_ajaran,s.id student_id,s.NAMA nama,s.NO_induk_diknas,
-        COALESCE(NULLIF(sta.kelas_rombel_snapshot,''),tdu.kelas_snapshot) kelas,tdu.kelas_snapshot tingkat,sta.master_kelas_id,
+        CASE WHEN sta.kelas=tdu.kelas_snapshot
+            THEN COALESCE(NULLIF(sta.kelas_rombel_snapshot,''),tdu.kelas_snapshot) ELSE tdu.kelas_snapshot END kelas,
+        tdu.kelas_snapshot tingkat,CASE WHEN sta.kelas=tdu.kelas_snapshot THEN sta.master_kelas_id END master_kelas_id,
         tdu.nominal_tagihan total,COALESCE(SUM(bd.jumlah),0) paid,
         GREATEST(0,tdu.nominal_tagihan-COALESCE(SUM(bd.jumlah),0)) remaining $operatorPaid
         FROM tagihan_daftar_ulang tdu JOIN tahun_ajaran ta ON ta.id=tdu.tahun_ajaran_id AND ta.unit_id=tdu.unit_id
@@ -95,7 +97,7 @@ function registration_active_sql(array $f, ?mysqli $db=null, ?array $selection=n
         LEFT JOIN siswa_tahun_ajaran sta ON sta.id=tdu.penempatan_id AND sta.unit_id=tdu.unit_id
         LEFT JOIN bayar_du bd ON bd.tagihan_daftar_ulang_id=tdu.id AND bd.unit_id=tdu.unit_id
         WHERE ".implode(' AND ',$where)." GROUP BY tdu.unit_id,tdu.id,tdu.no_induk,ta.label,s.id,s.NAMA,s.NO_induk_diknas,
-        tdu.kelas_snapshot,sta.kelas_rombel_snapshot,sta.master_kelas_id,tdu.nominal_tagihan";
+        tdu.kelas_snapshot,sta.kelas,sta.kelas_rombel_snapshot,sta.master_kelas_id,tdu.nominal_tagihan";
     if ($f['values']['status']===['lunas']) $sql.=' HAVING remaining<=0.001';
     if ($f['values']['status']===['cicilan']) $sql.=' HAVING remaining>0.001';
     return [$sql,$params,$types];

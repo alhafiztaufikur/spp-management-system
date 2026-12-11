@@ -319,11 +319,10 @@ function payable_total(float $total, float $discount = 0, float $derivedTotal = 
     return $derivedTotal > 0 ? $derivedTotal : max(0, $total - $discount);
 }
 
-function validate_graduate_payment(array $student, array $amounts, array $otherFees = []): void {
+function validate_graduate_payment(array $student, float $discount): void {
     if (empty($student['is_graduate'])) return;
-    $arrearsPayment = $amounts['spp'] + $amounts['komite'] + $amounts['du'];
-    if ($arrearsPayment <= .001 || $amounts['psb'] > .001 || $amounts['discount'] > .001 || $otherFees) {
-        throw new RuntimeException('Siswa yang sudah lulus hanya dapat membayar tunggakan SPP, Komite, dan Daftar Ulang.');
+    if ($discount > .001) {
+        throw new RuntimeException('Pembayaran alumni mengikuti nominal tagihan yang tercatat.');
     }
 }
 
@@ -460,7 +459,7 @@ function normalize_month_code($value) {
     return str_pad((string)$value, 2, '0', STR_PAD_LEFT);
 }
 
-function collect_biaya_lain(mysqli $koneksi, string $noInduk, int $bayarId = 0): array {
+function collect_biaya_lain(mysqli $koneksi, string $noInduk, int $bayarId = 0, bool $alumni = false): array {
     $detailIds = $_POST['biaya_lain_detail_id'] ?? [];
     $billIds = $_POST['biaya_lain_tagihan_id'] ?? [];
     $nominals = $_POST['biaya_lain_nominal'] ?? [];
@@ -498,6 +497,10 @@ function collect_biaya_lain(mysqli $koneksi, string $noInduk, int $bayarId = 0):
         if (mb_strlen($note) > 255) $note = mb_substr($note, 0, 255);
 
         if (str_starts_with($choice, 'master:')) {
+            $existingChoice = $oldLine && $choice === 'master:'.$oldLine['master_biaya_lain_id'];
+            if ($alumni && !$existingChoice) {
+                throw new DomainException('Pilih tagihan Biaya Lain yang masih bersisa untuk alumni.');
+            }
             $lines[] = other_fee_optional_line($koneksi, $choice, $nominalInput, $note, $oldLine, $submittedByBill, $nominals[$index] ?? '');
             continue;
         }
@@ -841,12 +844,7 @@ if ($aksi === 'input') {
             $kelas_du = (string)$du_bill['kelas'];
             $tahun_ajaran_du = (string)$du_bill['tahun_ajaran'];
         }
-        $graduateAmounts = [
-            'psb' => $uang_psb, 'spp' => $plan ? $plan['spp_total']/100 : $uang_spp,
-            'komite' => $plan ? $plan['komite_total']/100 : $uang_komite,
-            'du' => $uang_du, 'discount' => $potongan_spp,
-        ];
-        validate_graduate_payment($siswa_data, $graduateAmounts);
+        validate_graduate_payment($siswa_data, $potongan_spp);
 
         validate_component_remaining($koneksi, $no_induk, $bulan_bayar, (string)$tahun_bayar, [
             'psb' => $uang_psb, 'spp' => $uang_spp, 'komite' => $uang_komite,
@@ -857,11 +855,10 @@ if ($aksi === 'input') {
             if ($usePublishedSpp) komite_validate_spp_pair($koneksi,$no_induk,$bulan_bayar,(string)$tahun_bayar,$uang_komite,$uang_spp > .001);
         }
 
-        $biaya_lain = collect_biaya_lain($koneksi, $no_induk);
-        validate_graduate_payment($siswa_data, $graduateAmounts, $biaya_lain);
+        $biaya_lain = collect_biaya_lain($koneksi, $no_induk, alumni: $siswa_data['is_graduate']);
         $legacy_biaya_lain = legacy_biaya_lain_values($biaya_lain);
-        $uang_spp = $graduateAmounts['spp'];
-        $uang_komite = $graduateAmounts['komite'];
+        $uang_spp = $plan ? $plan['spp_total']/100 : $uang_spp;
+        $uang_komite = $plan ? $plan['komite_total']/100 : $uang_komite;
         $uang_lain = $legacy_biaya_lain['total'];
         [$ll_1_ket,$ll_2_ket,$ll_3_ket,$ll_4_ket] = $legacy_biaya_lain['names'];
         [$ll_1_nom,$ll_2_nom,$ll_3_nom,$ll_4_nom] = $legacy_biaya_lain['amounts'];
@@ -1079,17 +1076,14 @@ if ($aksi === 'update') {
             'kode_rombel' => $siswa_data['kode_rombel'] ?? 'BELUM',
             'is_placeholder' => $siswa_data['is_placeholder'] ?? 1,
         ]);
-        $biaya_lain = collect_biaya_lain($koneksi, $no_induk, $id);
+        $biaya_lain = collect_biaya_lain($koneksi, $no_induk, $id, $siswa_data['is_graduate']);
         // A correction of the same student's receipt keeps the class at receipt creation.
         if($no_induk===(string)$old_bayar['NO_INDUK']){
             $kelas_siswa=$old_bayar['KELAS'];
             $master_kelas_id=(int)($old_bayar['master_kelas_id']??0);
             $kelas_rombel_snapshot=$old_bayar['kelas_rombel_snapshot']??$old_bayar['KELAS'];
         }
-        validate_graduate_payment($siswa_data, [
-            'psb' => $uang_psb, 'spp' => $uang_spp, 'komite' => $uang_komite,
-            'du' => $uang_du, 'discount' => $potongan_spp,
-        ], $biaya_lain);
+        validate_graduate_payment($siswa_data, $potongan_spp);
         $legacy_biaya_lain = legacy_biaya_lain_values($biaya_lain);
         $uang_lain = $legacy_biaya_lain['total'];
         [$ll_1_ket, $ll_2_ket, $ll_3_ket, $ll_4_ket] = $legacy_biaya_lain['names'];

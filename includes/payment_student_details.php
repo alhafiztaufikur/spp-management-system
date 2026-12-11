@@ -6,9 +6,12 @@ require_once __DIR__.'/payment_period.php';
 /** The same option payloads as the payment form, bounded to one resolved student. */
 function payment_student_details(mysqli $db,string $nis,int $excludePaymentId=0,?array $otherBills=null): array {
     require_once __DIR__.'/psb_spp.php';
-    $student=hp_one($db,'SELECT s.id,s.KELAS,m.legacy_kind,m.kode_rombel FROM siswa s
-        LEFT JOIN master_kelas m ON m.id=s.master_kelas_id AND m.unit_id=s.unit_id WHERE s.NO_INDUK=?',[$nis]);
-    $admission=$student&&!class_is_alumni($student)?pspp_find($db,(int)$student['id']):null;$admissionPeriod=null;
+    $student=hp_one($db,"SELECT s.id,s.KELAS,m.legacy_kind,m.kode_rombel, EXISTS(
+        SELECT 1 FROM siswa_tahun_ajaran p WHERE p.no_induk=s.NO_INDUK AND p.unit_id=s.unit_id AND p.status='lulus'
+        ) AS graduated FROM siswa s
+        LEFT JOIN master_kelas m ON m.id=s.master_kelas_id AND m.unit_id=s.unit_id WHERE s.NO_INDUK=?",[$nis]);
+    $alumni=$student && (class_is_alumni($student) || $student['graduated']);
+    $admission=$student&&!$alumni?pspp_find($db,(int)$student['id']):null;$admissionPeriod=null;
     $komiteBilling = komite_payment_payload($db,$excludePaymentId,$nis)[$nis] ?? [];
     if($admission&&in_array((string)$student['KELAS'],['0','PSB'],true)){
         $unpaid=[];
@@ -26,7 +29,7 @@ function payment_student_details(mysqli $db,string $nis,int $excludePaymentId=0,
     $stmt->bind_param('s',$nis);$stmt->execute();$placements=$stmt->get_result()->fetch_all(MYSQLI_ASSOC);$stmt->close();
     $other=[];
     foreach($otherBills ?? other_fee_open_bills($db,$nis,$excludePaymentId) as $bill){
-        if((float)$bill['sisa']<=.001)continue;
+        if((float)$bill['sisa']<=.001||($alumni&&$bill['origin']==='purchase'))continue;
         $other[]=['id'=>(int)$bill['id'],'master_id'=>(int)$bill['master_biaya_lain_id'],'nama'=>$bill['nama'],'nominal'=>(float)$bill['nominal'],'paid'=>(float)$bill['terbayar'],'sisa'=>(float)$bill['sisa'],'optional'=>false];
     }
     return ['admissionPlan'=>$admission?['id'=>(int)$admission['id'],'year'=>$admission['label'],'grade'=>(int)$admission['tingkat'],'oldest_period'=>$admissionPeriod]:null,'psbKnown'=>$psb['known']?'1':'0','totalPsb'=>$psb['total'],'paidPsb'=>$psb['paid'],
@@ -36,5 +39,5 @@ function payment_student_details(mysqli $db,string $nis,int $excludePaymentId=0,
         'duBills'=>du_selectable_bills_payload($db,$excludePaymentId,0,$nis)[$nis]??[],
         'duCoveredPsb'=>du_psb_state($db,$nis,du_current_academic_year(),singleStudent:true)['covered_psb']?'1':'0',
         'annualFees'=>annual_fee_payload_for_options($db,$excludePaymentId,$nis)[$nis]??[],
-        'biayaLainBills'=>array_merge(other_fee_optional_choices($db),$other)];
+        'biayaLainBills'=>$alumni?$other:array_merge(other_fee_optional_choices($db),$other)];
 }

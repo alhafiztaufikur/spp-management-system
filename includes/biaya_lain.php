@@ -150,7 +150,7 @@ function other_fee_paid_for_bill(mysqli $db, int $billId, int $excludePaymentId 
 
 function other_fee_open_bills(mysqli $db, string $noInduk,int $excludePaymentId=0): array {
     $rows = hp_rows($db,"SELECT id, master_biaya_lain_id, nama_snapshot AS nama,
-               nominal_tagihan AS nominal, status
+               nominal_tagihan AS nominal, status, origin
         FROM tagihan_biaya_lain
         WHERE no_induk = ? AND status = 'open'
         ORDER BY nama_snapshot",[$noInduk]);

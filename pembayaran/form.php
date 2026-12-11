@@ -13,17 +13,17 @@ require_once '../includes/tagihan_sekali.php';
 require_once '../includes/spp_billing.php';
 require_once '../includes/komite_billing.php';
 require_once '../includes/payment_period_schema.php';
+require_once '../includes/payment_alumni.php';
 requireRole(['admin', 'kasir']);
 if (empty($_SESSION['csrf_payment'])) $_SESSION['csrf_payment'] = bin2hex(random_bytes(32));
 $paymentRequestKey = bin2hex(random_bytes(16));
 $activeAcademicYear = du_current_academic_year();
-$activeAcademicYearSql = $koneksi->real_escape_string($activeAcademicYear);
 $transferEligibility = class_transfer_intake_ready($koneksi)
     ? " OR (mk.jenis='custom' AND mk.is_transfer_intake=1)" : '';
 
 $siswa_sql = "
     SELECT
-        s.id, s.NO_INDUK, s.NO_induk_diknas, s.NAMA, s.KELAS, s.SPP_PERBULAN, s.POMG,
+        s.id, s.NO_INDUK, s.NO_induk_diknas, s.NAMA, s.KELAS, s.SPP_PERBULAN, s.POMG, s.is_active,
         mk.tingkat, mk.kode_rombel, mk.is_placeholder, mk.legacy_kind,
         mk.jenis AS rombel_jenis, mk.nama_custom,
         (SELECT ta_l.label FROM siswa_tahun_ajaran sta_l
@@ -34,21 +34,15 @@ $siswa_sql = "
     LEFT JOIN master_kelas mk ON mk.id=s.master_kelas_id AND mk.unit_id=s.unit_id
     WHERE s.legacy_pending=0 AND s.KELAS<>'OUT' AND COALESCE(mk.jenis,'')<>'out'
       AND ((s.KELAS<>'CUSTOM' AND COALESCE(mk.jenis,'')<>'custom')$transferEligibility)
-      AND (s.is_active = 1 OR (
-        (mk.legacy_kind='alumni' OR EXISTS(SELECT 1 FROM siswa_tahun_ajaran sta_l WHERE sta_l.no_induk=s.NO_INDUK AND sta_l.unit_id=s.unit_id AND sta_l.status='lulus'))
-        AND (EXISTS(
-            SELECT 1 FROM tagihan_daftar_ulang tdu_o
-            LEFT JOIN bayar_du bd_o ON bd_o.tagihan_daftar_ulang_id=tdu_o.id
-            WHERE tdu_o.no_induk=s.NO_INDUK AND tdu_o.unit_id=s.unit_id AND tdu_o.status='open'
-              AND tdu_o.tahun_ajaran_snapshot<='$activeAcademicYearSql'
-            GROUP BY tdu_o.id,tdu_o.nominal_tagihan
-            HAVING tdu_o.nominal_tagihan-COALESCE(SUM(bd_o.jumlah),0)>.001
-        ) OR EXISTS(SELECT 1 FROM tagihan_spp ts_o LEFT JOIN spp_alokasi a_o ON a_o.tagihan_spp_id=ts_o.id LEFT JOIN spp_alokasi_batch ab_o ON ab_o.id=a_o.batch_id WHERE ts_o.no_induk=s.NO_INDUK AND ts_o.unit_id=s.unit_id AND ts_o.status='open' GROUP BY ts_o.id HAVING MIN(ts_o.nominal_tagihan)-COALESCE(SUM(CASE WHEN ab_o.status='active' THEN a_o.nominal_dari_bayar ELSE 0 END),0)>.001)
-          OR EXISTS(SELECT 1 FROM tagihan_komite tk_o LEFT JOIN bayar_komite bk_o ON bk_o.tagihan_komite_id=tk_o.id WHERE tk_o.no_induk=s.NO_INDUK AND tk_o.unit_id=s.unit_id AND tk_o.status='open' GROUP BY tk_o.id HAVING MIN(tk_o.nominal_tagihan)-COALESCE(SUM(bk_o.nominal),0)>.001))
-    )
-    ) ORDER BY s.NAMA ASC
+      AND (s.is_active=1 OR mk.legacy_kind='alumni' OR EXISTS(
+        SELECT 1 FROM siswa_tahun_ajaran sta_l WHERE sta_l.no_induk=s.NO_INDUK
+        AND sta_l.unit_id=s.unit_id AND sta_l.status='lulus'
+    )) ORDER BY s.NAMA ASC
 ";
-$siswa_list = $koneksi->query(hp_sql($koneksi, $siswa_sql));
+$siswa_list = $koneksi->query(hp_sql($koneksi, $siswa_sql))->fetch_all(MYSQLI_ASSOC);
+$alumniNumbers = array_column(array_filter($siswa_list,static fn($s) => !(int)$s['is_active']),'NO_INDUK');
+$alumniWithBalance = $alumniNumbers ? payment_alumni_has_balance($koneksi,$alumniNumbers) : [];
+$siswa_list = array_filter($siswa_list,static fn($s) => (int)$s['is_active'] || isset($alumniWithBalance[$s['NO_INDUK']]));
 function month_code($value) {
     $map = [
         'Januari' => '01', 'Februari' => '02', 'Maret' => '03', 'April' => '04',
@@ -247,7 +241,7 @@ unset($_SESSION['payment_draft']);
                 <input type="text" id="siswa-search" list="siswa-list" placeholder="Ketik nama, NIS, atau NIS Diknas..." oninput="pilihSiswaDatalist(this)" autocomplete="off" />
               </div>
               <datalist id="siswa-list">
-                <?php while ($s = $siswa_list->fetch_assoc()):
+                <?php foreach ($siswa_list as $s):
                     $s['is_placeholder'] ??= 1;
                     $classLabel = $s['graduation_year'] ? 'LULUS · TA '.$s['graduation_year'] : class_label($s);
                 ?>
@@ -263,7 +257,7 @@ unset($_SESSION['payment_draft']);
                   data-total-komite="<?= money_attr($s['POMG']) ?>">
                   <?= htmlspecialchars($s['NAMA']) ?> (<?= htmlspecialchars($classLabel) ?>)
                 </option>
-                <?php endwhile; ?>
+                <?php endforeach; ?>
               </datalist>
             </div>
             <div class="field-row">

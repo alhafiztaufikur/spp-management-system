@@ -1,8 +1,9 @@
 <?php
 // The same POST endpoint, unit marker, CSRF and server validation as the interactive form.
-$njStudents=$siswa_list->fetch_all(MYSQLI_ASSOC);$siswa_list->data_seek(0);$njSelected=null;
+$njStudents=$siswa_list;$njSelected=null;
 $njNis=(string)($paymentDraft['no_induk']??'');$njId=max(0,(int)($_GET['nojs_student']??0));
 foreach($njStudents as $r)if(($njId>0&&(int)$r['id']===$njId)||(!$njId&&$njNis!==''&&$r['NO_INDUK']===$njNis))$njSelected=$r;
+$du_bills=$njSelected ? du_selectable_bills_payload($koneksi,0,0,$njSelected['NO_INDUK']) : [];
 $njMonth=(string)($_GET['nojs_month']??$paymentDraft['bulan_bayar']??date('m'));$njYear=(string)($_GET['nojs_year']??$paymentDraft['tahun_bayar']??date('Y'));
 $nje=static fn($v)=>htmlspecialchars((string)$v,ENT_QUOTES,'UTF-8');
 ?>

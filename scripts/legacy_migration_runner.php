@@ -7,7 +7,8 @@ if($memoryLimit!=='-1'){
     if((int)$memoryLimit*($memoryUnits[strtolower(substr($memoryLimit,-1))]??1)<1536*1048576)ini_set('memory_limit','1536M');
 }
 $options=getopt('',['source:','batch:','unit:','database:','port:','actor:','mode:','backup-proof:','output:','settings:','du-year:','components:']);
-$components=$options['components']??'all';if(!in_array($components,['all','other_fees','savings'],true))throw new InvalidArgumentException('Komponen runner tidak valid.');
+$components=$options['components']??'all';if(!in_array($components,['all','other_fees','savings','alumni_arrears'],true))throw new InvalidArgumentException('Komponen runner tidak valid.');
+if($components==='alumni_arrears'&&(isset($options['source'])||isset($options['settings'])||isset($options['du-year'])))throw new InvalidArgumentException('Gunakan arsip terpasang untuk tagihan historis alumni.');
 $mode=$options['mode']??'preview';$database=$options['database']??'';$port=(int)($options['port']??3306);$unit=(int)($options['unit']??0);
 if(!in_array($mode,['preview','apply','verify'],true)||!preg_match('/^db_spp(?:_[a-z0-9_]+)?$/D',$database)||($unit&&!in_array($unit,[1,2,3],true))||$port<1||$port>65535)throw new InvalidArgumentException('Gunakan --database=db_spp_test2 --unit=1|2|3 --mode=preview|apply|verify [--port=3306].');
 putenv('SPP_DB_HOST=127.0.0.1');putenv('SPP_DB_NAME='.$database);putenv('SPP_DB_PORT='.$port);
@@ -21,6 +22,10 @@ $closureSettings=isset($options['settings'])?json_decode(file_get_contents($opti
 $closureRequest=$closureSettings['exception_closure']??[];
 $report=['rules'=>['workflow'=>LFUL_RULES_VERSION,'operational'=>LOP_VERSION,'monthly'=>LMP_VERSION,'automation'=>LMA_VERSION,'fee_trace'=>LEGACY_FEE_TRACE_VERSION,'other_fee_billing'=>OFB_RULE_VERSION,'billing'=>LB_RULE_VERSION,'du'=>LDU_VERSION],'target'=>$actual,'mode'=>$mode,'selected_components'=>$components,'du_year'=>$duYear,'stages'=>['target_backup','source_extraction','owner_classification','psb_du','du_planning','du_application','component_mapping','other_fee_trace','spp_komite','future_period_credit','savings','simulation','application','verification','verification_du'],'units'=>[]];
 if($components==='other_fees')$report['stages']=['target_backup','other_fee_billing','verification'];
+if($components==='alumni_arrears'){
+    require_once __DIR__.'/../includes/legacy_alumni_du.php';
+    $report['stages']=['target_backup','alumni_du_billing','verification'];
+}
 // Explicit held-account resumption reuses the GUI FIX proposal and publication writer.
 if($components==='savings'){
     require_once __DIR__.'/../includes/legacy_savings_resume.php';
@@ -84,7 +89,7 @@ if($mode==='apply'){
     if(empty($report['pipeline_backups']))$report['backup']=array_intersect_key(lmr_backup_check($db,$options['backup-proof']??''),array_flip(['sha256','verified_restore','restored_server_uuid']));
     $report['schema_triggers_updated']=$components==='all'?legacy_monthly_schema_upgrade($db):0;
 }
-else $report['schema_triggers_pending']=$components==='other_fees'?0:(int)$db->query("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() AND TRIGGER_NAME LIKE 'lful_coverage_%' AND ACTION_STATEMENT LIKE '%start_period%'")->fetch_row()[0];
+else $report['schema_triggers_pending']=$components!=='all'?0:(int)$db->query("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() AND TRIGGER_NAME LIKE 'lful_coverage_%' AND ACTION_STATEMENT LIKE '%start_period%'")->fetch_row()[0];
 foreach($unit?[$unit]:[1,2,3] as $u){
     $_SESSION['active_unit_id']=$u;unit_set_context($db,$u);$db->query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');$before=lmr_snapshot($db,$u);$db->begin_transaction();
     try{
@@ -92,15 +97,19 @@ foreach($unit?[$unit]:[1,2,3] as $u){
         lf_rows($db,'SELECT id FROM siswa ORDER BY id FOR UPDATE');lf_rows($db,'SELECT id FROM legacy_full_batches ORDER BY id FOR UPDATE');
         // Preview also runs against old installed guards, but rolls back all data.
         $db->query('SET @legacy_full_apply=1');
-        $result=$components==='other_fees'?ofb_reconcile($db,$actor):lbr_reconcile($db,$actor);
-        $result['exception_closure']=$components==='other_fees'?['changes'=>0]:lec_reconcile($db,$actor,$closureRequest);$result['changes']+=$result['exception_closure']['changes'];
+        $result=match($components){
+            'other_fees'=>ofb_reconcile($db,$actor),
+            'alumni_arrears'=>legacy_alumni_du_apply($db,$actor),
+            default=>lbr_reconcile($db,$actor),
+        };
+        $result['exception_closure']=$components==='all'?lec_reconcile($db,$actor,$closureRequest):['changes'=>0];$result['changes']+=$result['exception_closure']['changes'];
         $after=lmr_snapshot($db,$u);
         if($before!==$after)throw new RuntimeException('Arsip, identitas, kas, atau tabungan berubah; unit dibatalkan.');
         foreach(lf_rows($db,"SELECT id FROM legacy_full_batches WHERE state='completed'") as $b)lop_check_result($db,$b['id']);
         $result['verification_totals']=lmr_monthly_totals($db);
         $result['verification_components']=lmr_component_totals($db);
         $result['verification_fee_trace']=lmr_fee_trace_totals($db);
-        $result['verification_du']=ldu_verify($db);
+        if($components!=='alumni_arrears')$result['verification_du']=ldu_verify($db);
         $result['preserved']=$after;$report['units'][$u]=$result;
         if($mode==='apply')$db->commit();else $db->rollback();
     }catch(Throwable $e){$db->rollback();throw $e;}finally{$db->query('SET @legacy_full_apply=0');}

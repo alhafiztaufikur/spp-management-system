@@ -25,17 +25,18 @@ if ($noInduk === '') {
 
 try {
     unit_resolve_student($koneksi,$noInduk,(int)($_GET['student_id']??0));
-    $stmt = $koneksi->prepare('SELECT 1 FROM siswa WHERE NO_INDUK=? AND is_active=1 LIMIT 1');
-    $stmt->bind_param('s', $noInduk);
-    $stmt->execute();
-    $studentExists = (bool)$stmt->get_result()->fetch_row();
-    $stmt->close();
-    if (!$studentExists) throw new RuntimeException('Siswa tidak ditemukan atau sudah tidak aktif.');
+    $student = hp_one($koneksi,"SELECT s.is_active, (m.legacy_kind='alumni' OR EXISTS (
+        SELECT 1 FROM siswa_tahun_ajaran p WHERE p.no_induk=s.NO_INDUK AND p.unit_id=s.unit_id AND p.status='lulus'
+        )) AS alumni FROM siswa s LEFT JOIN master_kelas m ON m.id=s.master_kelas_id AND m.unit_id=s.unit_id
+        WHERE s.NO_INDUK=? AND s.legacy_pending=0",[$noInduk]);
+    $alumni = !empty($student['alumni']);
+    if (!$alumni && empty($student['is_active'])) throw new RuntimeException('Siswa tidak ditemukan atau sudah tidak aktif.');
 
     $visibleBills = $_GET['visible_bills'] ?? '';
     $visibleBills = is_string($visibleBills) && strlen($visibleBills) < 4096 ? explode(',', $visibleBills) : [];
     $rows = [];
     foreach (other_fee_open_bills($koneksi, $noInduk) as $bill) {
+        if ($alumni && $bill['origin']==='purchase') continue;
         if ((float)($bill['sisa'] ?? 0) <= 0.001 && !in_array((string)$bill['id'], $visibleBills, true)) continue;
         $rows[] = [
             'id' => (int)$bill['id'],
@@ -48,7 +49,7 @@ try {
         ];
     }
 
-    echo json_encode(['ok' => true, 'rows' => array_merge(other_fee_optional_choices($koneksi),$rows)], JSON_UNESCAPED_UNICODE);
+    echo json_encode(['ok' => true, 'rows' => $alumni ? $rows : array_merge(other_fee_optional_choices($koneksi),$rows)], JSON_UNESCAPED_UNICODE);
 } catch (Throwable $error) {
     http_response_code(400);
     error_log('Pilihan Biaya Lain: '.get_class($error));

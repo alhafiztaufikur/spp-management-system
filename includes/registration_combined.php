@@ -3,7 +3,10 @@ require_once __DIR__.'/registration_history.php';
 require_once __DIR__.'/legacy_billing.php';
 require_once __DIR__.'/migrated_history.php';
 require_once __DIR__.'/legacy_du.php';
+require_once __DIR__.'/legacy_alumni_du_psb.php';
 require_once __DIR__.'/menu_performance.php';
+
+const RC_ALUMNI_PSB_ID_OFFSET = 3000000000;
 
 function rc_legacy_operator_where(array $operators): string {
     if(filter_is_all($operators))return '';
@@ -16,7 +19,12 @@ function rc_source(mysqli $db,string $source='all',?array $selection=null): stri
     $hasStudent=$selection===null||isset($selection['no_induk']);
     if($source!=='legacy'&&$hasStudent){
         $f=['q'=>'','student_id'=>0,'values'=>['kelas'=>['*'],'tahun_ajaran'=>['*'],'status'=>['*'],'operator'=>['*']]];[$native]=registration_active_sql($f,$db,$selection);
-        $parts[]="SELECT n.unit_id,CONCAT('s:',n.student_id) owner_key,n.student_id,0 owner_id,n.no_induk identity,n.nama name,n.NO_induk_diknas,n.master_kelas_id,n.kelas,n.th_ajaran,n.tagihan_id native_bill,0 legacy_id,n.total native_total,n.paid native_paid,0 legacy_paid,0 coverage_id FROM ($native) n";
+        $opening = lop_ready($db) ? "COALESCE((SELECT
+            CAST(JSON_UNQUOTE(JSON_EXTRACT(o.evidence,'$.opening_credit_cents')) AS UNSIGNED)/100
+            FROM legacy_op_owners w JOIN legacy_op_obligations o ON o.owner_id=w.id AND o.unit_id=w.unit_id
+            WHERE w.student_id=n.student_id AND w.unit_id=n.unit_id AND o.category='daftar_ulang' AND o.period=n.th_ajaran
+            AND JSON_UNQUOTE(JSON_EXTRACT(o.evidence,'$.basis'))='alumni_historical_du'),0)" : '0';
+        $parts[]="SELECT n.unit_id,CONCAT('s:',n.student_id) owner_key,n.student_id,0 owner_id,n.no_induk identity,n.nama name,n.NO_induk_diknas,n.master_kelas_id,n.kelas,n.th_ajaran,n.tagihan_id native_bill,0 legacy_id,n.total native_total,n.paid native_paid,$opening legacy_paid,0 coverage_id FROM ($native) n";
     }
     if($source!=='system'&&lop_ready($db)){
         $payments='legacy_op_payments';
@@ -41,6 +49,15 @@ function rc_source(mysqli $db,string $source='all',?array $selection=null): stri
         }
         if($ids)$parts[]="SELECT p.unit_id,CONCAT('s:',s.id) owner_key,s.id student_id,0 owner_id,s.NO_INDUK identity,s.NAMA name,s.NO_induk_diknas,p.master_kelas_id,p.kelas_rombel_snapshot kelas,y.label th_ajaran,0 native_bill,0 legacy_id,0 native_total,0 native_paid,0 legacy_paid,p.id coverage_id FROM siswa_tahun_ajaran p JOIN tahun_ajaran y ON y.id=p.tahun_ajaran_id AND y.unit_id=p.unit_id JOIN siswa s ON s.NO_INDUK=p.no_induk AND s.unit_id=p.unit_id WHERE p.id IN (".implode(',',$ids).')';
     }
+    if($hasStudent&&lop_ready($db)){
+        $historical=legacy_alumni_du_psb_rows_sql();
+        $offset=RC_ALUMNI_PSB_ID_OFFSET-2000000000;
+        $filter=$selection ? ' WHERE h.student_id='.(int)$selection['student_id'].' AND h.unit_id='.(int)$selection['unit_id'] : '';
+        $parts[]="SELECT h.unit_id,CONCAT('s:',h.student_id) owner_key,h.student_id,h.owner_id,
+            h.NO_INDUK identity,h.NAMA name,h.NO_induk_diknas,NULL master_kelas_id,h.grade kelas,h.year_label th_ajaran,
+            0 native_bill,0 legacy_id,0 native_total,0 native_paid,0 legacy_paid,h.id+$offset coverage_id
+            FROM ($historical) h $filter";
+    }
     if(!$parts)return '(SELECT 0 unit_id,NULL owner_key,0 student_id,0 owner_id,\'\' identity,\'\' name,\'\' NO_induk_diknas,0 master_kelas_id,\'\' kelas,NULL th_ajaran,0 native_bill,0 legacy_id,0 native_total,0 native_paid,0 legacy_paid,0 coverage_id WHERE FALSE)';
     if($selection){
         $owner="'".$db->real_escape_string($selection['owner_key'])."'";
@@ -63,11 +80,14 @@ function rc_groups(mysqli $db,string $source='all',?array $selection=null,bool $
     $groups="SELECT unit_id,owner_key,MAX(student_id) student_id,MAX(owner_id) owner_id,MAX(identity) identity,MAX(name) name,MAX(NO_induk_diknas) NO_induk_diknas,
         IF(MAX(native_bill)>0,MAX(CASE WHEN native_bill>0 THEN master_kelas_id END),MAX(master_kelas_id)) master_kelas_id,
         CASE WHEN MAX(native_bill)>0 THEN MAX(CASE WHEN native_bill>0 THEN kelas END)
+            WHEN MAX(coverage_id)>0 THEN MAX(CASE WHEN coverage_id>0 THEN kelas END)
             WHEN COUNT(DISTINCT NULLIF(TRIM(kelas),''))=1 THEN TRIM(MAX(kelas)) END kelas,th_ajaran,
         CASE WHEN MAX(native_bill)>0 THEN MAX(native_bill) WHEN MAX(coverage_id)>0 THEN -2000000000-MAX(coverage_id) ELSE -1000000000-MIN(NULLIF(legacy_id,0)) END id,
-        SUM(native_total) native_total,SUM(native_paid) native_paid,SUM(legacy_paid) legacy_paid,COUNT(NULLIF(legacy_id,0)) legacy_count,
+        SUM(native_total) native_total,SUM(native_paid) native_paid,
+        GREATEST(SUM(CASE WHEN legacy_id<>0 THEN legacy_paid ELSE 0 END),COALESCE(MAX(CASE WHEN native_bill<>0 THEN legacy_paid END),0)) legacy_paid,
+        COUNT(NULLIF(legacy_id,0)) legacy_count,
         COUNT(DISTINCT NULLIF(native_bill,0)) native_count,MAX(coverage_id) coverage_id FROM $lines x GROUP BY unit_id,owner_key,th_ajaran";
-    if($source!=='all')$groups="SELECT * FROM ($groups) source_groups WHERE ".($source==='system'?'(native_count>0 OR coverage_id>0)':'legacy_count>0');
+    if($source!=='all')$groups="SELECT * FROM ($groups) source_groups WHERE ".($source==='system'?'(native_count>0 OR (coverage_id>0 AND coverage_id<1000000000))':'(legacy_count>0 OR legacy_paid>0 OR coverage_id>=1000000000)');
     return $withProof?rc_with_historical_total($db,"($groups)"):"($groups)";
 }
 function rc_with_historical_total(mysqli $db,string $groups): string {
@@ -121,7 +141,7 @@ function rc_page(mysqli $db,array $input,?string $defaultYear=null,bool $exportA
     $student=max(0,(int)($input['student_id']??0));if($student){$where.=' AND student_id=?';$args[]=$student;}
     $statusValues=$choose('status_filter',$input['status_filter']??$input['status']??null,$statusOptions);$status=filter_scalar($statusValues,'all');
     if(!filter_is_all($statusValues))$sql=$fullSql;
-    if(!filter_is_all($statusValues)){$matches=[];foreach($statusValues as $v)$matches[]=match($v){'covered_psb'=>'coverage_id>0','unknown'=>'(native_count=0 AND legacy_count>0 AND historical_total IS NULL)','lunas'=>'((native_count>0 AND native_total<=native_paid+legacy_paid) OR (native_count=0 AND legacy_count>0 AND historical_total IS NOT NULL AND historical_total<=legacy_paid+native_paid))','cicilan'=>'((native_count>0 AND native_total>native_paid+legacy_paid) OR (native_count=0 AND legacy_count>0 AND historical_total IS NOT NULL AND historical_total>legacy_paid+native_paid))'};$where.=' AND ('.implode(' OR ',$matches).')';}
+    if(!filter_is_all($statusValues)){$matches=[];foreach($statusValues as $v)$matches[]=match($v){'covered_psb'=>'coverage_id>0','unknown'=>'(coverage_id=0 AND native_count=0 AND legacy_count>0 AND historical_total IS NULL)','lunas'=>'(coverage_id=0 AND ((native_count>0 AND native_total<=native_paid+legacy_paid) OR (native_count=0 AND legacy_count>0 AND historical_total IS NOT NULL AND historical_total<=legacy_paid+native_paid)))','cicilan'=>'(coverage_id=0 AND ((native_count>0 AND native_total>native_paid+legacy_paid) OR (native_count=0 AND legacy_count>0 AND historical_total IS NOT NULL AND historical_total>legacy_paid+native_paid)))'};$where.=' AND ('.implode(' OR ',$matches).')';}
     $operators=history_operator_choices($input['operator']??null,$operatorOptions);
     if(!filter_is_all($operators)){
         $matches=[];
@@ -235,6 +255,10 @@ function rc_selected_group(mysqli $db,array $input,int $unit): array {
     $id=(int)$raw;$source=mh_choice($input,'source',['all','system','legacy'],($input['view']??'')==='legacy'?'legacy':'all');
     if($id>0){
         $selection=hp_one($db,"SELECT s.unit_id,s.id student_id,s.NO_INDUK no_induk,0 owner_id,CONCAT('s:',s.id) owner_key FROM tagihan_daftar_ulang t JOIN siswa s ON s.NO_INDUK=t.no_induk AND s.unit_id=t.unit_id WHERE t.id=? AND t.unit_id=?",[$id,$unit]);
+    }elseif($id <= -RC_ALUMNI_PSB_ID_OFFSET && lop_ready($db)){
+        $historical=legacy_alumni_du_psb_rows_sql();
+        $selection=hp_one($db,"SELECT h.unit_id,h.student_id,h.NO_INDUK no_induk,h.owner_id,CONCAT('s:',h.student_id) owner_key
+            FROM ($historical) h WHERE h.id=? AND h.unit_id=?",[-$id-RC_ALUMNI_PSB_ID_OFFSET,$unit]);
     }elseif($id<=-2000000000){
         $selection=hp_one($db,"SELECT s.unit_id,s.id student_id,s.NO_INDUK no_induk,0 owner_id,CONCAT('s:',s.id) owner_key FROM siswa_tahun_ajaran p JOIN siswa s ON s.NO_INDUK=p.no_induk AND s.unit_id=p.unit_id WHERE p.id=? AND p.unit_id=? AND p.du_covered_by_psb=1",[-$id-2000000000,$unit]);
     }else{

@@ -175,7 +175,30 @@ function lb_cache(mysqli $db, bool $refresh=false,?array $onlyStudents=null,bool
 function lb_psb_item(array $item): bool {return strtoupper((string)($item['column']??''))==='U_PANGKAL'||($item['category']??'')==='psb';}
 function lb_student(mysqli $db,string $nis,?int $unit=null): ?array {return lb_cache($db)['students'][($unit??(int)($GLOBALS['app_unit_id']??unit_active_id())).'|'.$nis]??null;}
 function lb_amount($value): ?int {try{return $value===null||$value===''?null:lf_cents($value);}catch(Throwable $e){return null;}}
-function lb_du_credit(mysqli $db,string $nis,string $year,?int $unit=null): float {$s=lb_student($db,$nis,$unit);return $s?(lb_cache($db)['paid'][$s['id']]['du'][$year]??0)/100:0.0;}
+function lb_du_opening_credits(mysqli $db): array {
+    static $cache = [];
+    $scope = (int)($GLOBALS['app_unit_id'] ?? unit_active_id());
+    $key = $db->thread_id.':'.$scope.':'.($GLOBALS['lb_cache_generation'][$db->thread_id] ?? 0);
+    if (isset($cache[$key])) return $cache[$key];
+    $credits = [];
+    if (lop_ready($db)) {
+        foreach (hp_rows($db, "SELECT owner_id,period,
+            CAST(JSON_UNQUOTE(JSON_EXTRACT(evidence,'$.opening_credit_cents')) AS UNSIGNED) AS credit
+            FROM legacy_op_obligations WHERE category='daftar_ulang'
+            AND JSON_UNQUOTE(JSON_EXTRACT(evidence,'$.basis'))='alumni_historical_du'") as $row) {
+            $credits[(int)$row['owner_id']][$row['period']] = (int)$row['credit'];
+        }
+    }
+    return $cache[$key] = $credits;
+}
+
+function lb_du_credit(mysqli $db,string $nis,string $year,?int $unit=null): float {
+    $student = lb_student($db,$nis,$unit);
+    if (!$student) return 0.0;
+    $owner = $student['id'];
+    $receiptCredit = lb_cache($db)['paid'][$owner]['du'][$year] ?? 0;
+    return max($receiptCredit, lb_du_opening_credits($db)[$owner][$year] ?? 0) / 100;
+}
 function lb_psb_source(mysqli $db,string $nis): ?array {
     $s=lb_student($db,$nis);if(!$s)return null;$raw=$s['raw']??[];$data=lb_cache($db);
     return lb_psb_evidence($raw,!empty($s['ambiguous']),$data['original_psb'][$s['id']]??0,$data['paid'][$s['id']]['psb']??0,$s['source_row_key']??'');
@@ -225,7 +248,11 @@ function lb_obligation_position(mysqli $db,array $ob): ?array {
     $e=json_decode($ob['evidence'],true);
     if(!is_array($e)||!in_array($e['rule']??null,[1,2,3,4,5,6,LB_RULE_VERSION],true))return null;
     $data=lb_cache($db);$student=$data['owner_students'][$ob['owner_id']]??null;
-    if(!$student||($e['source_row_key']??'')!==($student['source_row_key']??null))throw new DomainException('Bukti kewajiban tidak sesuai arsip pemilik.');
+    $historicalDu=($e['basis']??'')==='alumni_historical_du'&&$ob['category']==='daftar_ulang';
+    $sourceMatches=$historicalDu
+        ? (int)($e['source_id']??0)===(int)($student['source_id']??0)
+        : ($e['source_row_key']??'')===($student['source_row_key']??null);
+    if(!$student||!$sourceMatches)throw new DomainException('Bukti kewajiban tidak sesuai arsip pemilik.');
     $s=$student;
     if($ob['category']==='psb'){
         $p=lb_psb_source($db,$s['NO_INDUK']);if(!$p||!$p['known'])return null;
@@ -233,7 +260,8 @@ function lb_obligation_position(mysqli $db,array $ob): ?array {
         $principal=lb_result_cents($position['total']);$credit=lb_result_cents($position['paid']);
     }elseif($ob['category']==='daftar_ulang'){
         $p=lb_du_source($db,$s['NO_INDUK'],$ob['period']);
-        $bill=hp_one($db,"SELECT nominal_tagihan,status FROM tagihan_daftar_ulang WHERE no_induk=? AND tahun_ajaran_snapshot=?",[$s['NO_INDUK'],$ob['period']]);
+        $bill=hp_one($db,"SELECT id,nominal_tagihan,status FROM tagihan_daftar_ulang WHERE no_induk=? AND tahun_ajaran_snapshot=?",[$s['NO_INDUK'],$ob['period']]);
+        if($historicalDu&&(int)($bill['id']??0)!==(int)$e['bill_id'])throw new DomainException('Bukti DU alumni tidak sesuai tagihan.');
         if(!$bill&&empty($p['known']))return null;
         if($bill&&$bill['status']==='cancelled')return ['principal'=>0,'credit'=>0,'remaining'=>0];
         $principal=lb_result_cents($bill['nominal_tagihan']??$p['total']);$credit=lb_result_cents(lb_du_credit($db,$s['NO_INDUK'],$ob['period']))+($data['native_du'][$s['unit_id'].'|'.$s['NO_INDUK']][$ob['period']]??0);

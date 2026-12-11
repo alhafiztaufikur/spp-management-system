@@ -90,9 +90,137 @@ function alumni_test_receipts(mysqli $db, string $nis): int {
     return (int)hp_one($db,'SELECT COUNT(*) n FROM bayar WHERE NO_INDUK=?',[$nis])['n'];
 }
 
+function alumni_test_input(array $session, string $nis, bool $visible = true): array {
+    [$status, $form] = wf_http($session['id'], 'pembayaran/form.php');
+    wf_assert($status === 200 && str_contains($form, 'data-nis="'.$nis.'"') === $visible,
+        'Alumni lookup matches payable balance');
+    $session['input'] = wf_fields($form, 'request_key');
+    return $session;
+}
+
+function alumni_test_historical_du(mysqli $db, int $actor, array $fixture): void {
+    ['unit'=>$unit,'nis'=>$nis,'year'=>$historicalYear,'balance'=>$startingBalance] = $fixture;
+    wf_assert(is_int($unit) && in_array($unit,[1,2,3],true) && is_string($nis) && strlen($nis)<=10
+        && is_string($historicalYear) && $historicalYear<du_current_academic_year()
+        && is_int($startingBalance) && $startingBalance>=10,'Valid private historical DU fixture');
+    $_SESSION=['admin_id'=>$actor,'admin_role'=>'super_admin','active_unit_id'=>$unit];
+    unit_set_context($db,$unit);
+    $session = alumni_test_input(alumni_test_session($actor,$unit), $nis);
+    $bills = du_selectable_bills_payload($db,0,0,$nis)[$nis] ?? [];
+    wf_assert(count($bills) === 1 && $bills[0]['tahun_ajaran'] === $historicalYear
+        && $bills[0]['sisa'] === (float)$startingBalance, 'Historical DU uses the correct year and Legacy receipts');
+    $bill = $bills[0];
+    $year = substr(du_current_academic_year(),0,4);
+    $installment = intdiv($startingBalance,5);
+    $corrected = intdiv($startingBalance,4);
+    $finalBalance = $startingBalance-$corrected;
+    $amounts = ['tagihan_daftar_ulang_id'=>$bill['id'],'du_expected_total'=>$bill['total'],'du_expected_paid'=>$bill['terbayar']];
+    alumni_test_post($session,$unit,$nis,'07',$year,$amounts + ['uang_du'=>$startingBalance+1]);
+    wf_assert(alumni_test_receipts($db,$nis)===0,'Historical DU rejects overpayment');
+    $post = alumni_test_post($session,$unit,$nis,'07',$year,$amounts + ['uang_du'=>$installment]);
+    wf_http($session['id'],'pembayaran/proses.php',$post);
+    wf_assert(alumni_test_receipts($db,$nis)===1 && du_find_bill_by_id($db,$bill['id'])['sisa']===(float)($startingBalance-$installment),
+        'An installment reduces the historical balance exactly once');
+    $payment = hp_one($db,'SELECT bayar_id FROM bayar_du WHERE tagihan_daftar_ulang_id=?',[$bill['id']]);
+    $id = (int)$payment['bayar_id'];
+    [$status,$receipt] = wf_http($session['id'],'laporan/cetak_struk.php?id='.$id);
+    wf_assert($status===200 && str_contains($receipt,$historicalYear),'Receipt shows the DU obligation year');
+    [$status,$edit] = wf_http($session['id'],'pembayaran/edit.php?id='.$id);
+    wf_assert($status===200,'Historical DU correction opens');
+    $fields = wf_fields($edit,'tagihan_daftar_ulang_id');
+    wf_http($session['id'],'pembayaran/proses.php',array_replace($fields,$post,
+        ['aksi'=>'update','id'=>$id,'uang_du'=>$corrected]));
+    wf_assert(du_find_bill_by_id($db,$bill['id'])['sisa']===(float)$finalBalance,'Correction updates historical DU');
+    $balance = du_find_bill_by_id($db,$bill['id']);
+    alumni_test_post($session,$unit,$nis,'07',$year,[
+        'tagihan_daftar_ulang_id'=>$bill['id'],'du_expected_total'=>$balance['nominal_tagihan'],
+        'du_expected_paid'=>$balance['terbayar'],'uang_du'=>$finalBalance,
+    ]);
+    wf_assert(du_find_bill_by_id($db,$bill['id'])['sisa']<=.001,'Final payment settles the historical DU');
+    alumni_test_input($session,$nis,false);
+    $lastPayment=hp_one($db,'SELECT MAX(bayar_id) id FROM bayar_du WHERE tagihan_daftar_ulang_id=?',[$bill['id']]);
+    wf_http($session['id'],'pembayaran/proses.php',[
+        'aksi'=>'hapus','id'=>$lastPayment['id'],'csrf_token'=>$session['csrf'],'_operational_unit'=>$unit,
+    ]);
+    wf_assert(du_find_bill_by_id($db,$bill['id'])['sisa']===(float)$finalBalance,'Cancellation restores the historical balance');
+    echo "PASS historical alumni DU lifecycle\n";
+}
+
+function alumni_test_non_monthly(mysqli $db, int $actor): void {
+    $_SESSION=['admin_id'=>$actor,'admin_role'=>'super_admin','active_unit_id'=>2];
+    unit_set_context($db,2);
+    ['nis'=>$nis,'year'=>$year]=alumni_test_fixture($db,9,du_current_academic_year());
+    foreach (['tagihan_spp','tagihan_komite','tagihan_daftar_ulang'] as $table) {
+        lf_query($db,"UPDATE $table SET status='cancelled' WHERE no_induk=?",[$nis]);
+    }
+    lf_query($db,'UPDATE siswa SET PSB=125000 WHERE NO_INDUK=?',[$nis]);
+    $session=alumni_test_input(alumni_test_session($actor,2),$nis);
+    alumni_test_post($session,2,$nis,'07',$year,['uang_psb'=>125001]);
+    wf_assert(alumni_test_receipts($db,$nis)===0,'Alumni PSB rejects overpayment');
+    alumni_test_post($session,2,$nis,'07',$year,['uang_psb'=>125000]);
+    wf_assert(alumni_test_receipts($db,$nis)===1,'An alumni with only PSB can pay');
+    alumni_test_input($session,$nis,false);
+
+    $name='QA alumni fee '.$nis;
+    lf_query($db,"INSERT INTO master_biaya_lain(nama,nominal,jenis_pembayaran,is_active)
+        VALUES(?,65000,'tidak_berulang',1)",[$name]);
+    $master=$db->insert_id;
+    lf_query($db,"INSERT INTO tagihan_biaya_lain(master_biaya_lain_id,no_induk,nama_snapshot,nominal_tagihan,created_by)
+        VALUES(?,?,?,65000,?)",[$master,$nis,$name,$actor]);
+    $bill=$db->insert_id;
+    $session=alumni_test_input($session,$nis);
+    [$status,$body]=wf_http($session['id'],'pembayaran/biaya_lain_siswa.php?'.http_build_query(['no_induk'=>$nis,'unit_id'=>2]));
+    $fees=json_decode($body,true,512,JSON_THROW_ON_ERROR);
+    wf_assert($status===200 && count($fees['rows'])===1 && (int)$fees['rows'][0]['id']===$bill,
+        'Alumni fee options contain only the issued balance');
+    lf_query($db,"INSERT INTO master_biaya_lain(nama,nominal,jenis_pembayaran,is_active)
+        VALUES(?,0,'input_manual',1)",[$name.' manual']);
+    $optional=$db->insert_id;
+    alumni_test_post($session,2,$nis,'07',$year,[
+        'biaya_lain_tagihan_id'=>['master:'.$optional],'biaya_lain_nominal'=>['25000'],
+    ]);
+    wf_assert(alumni_test_receipts($db,$nis)===1,'An optional purchase does not create alumni debt');
+    alumni_test_post($session,2,$nis,'07',$year,[
+        'biaya_lain_tagihan_id'=>[$bill],'biaya_lain_nominal'=>['65000'],
+    ]);
+    wf_assert(alumni_test_receipts($db,$nis)===2,'An alumni with only an issued fee can pay');
+    alumni_test_input($session,$nis,false);
+    echo "PASS alumni PSB and issued fees\n";
+
+    $historicalYears = hp_rows($db,"SELECT id,label FROM tahun_ajaran WHERE label<?
+        ORDER BY label DESC LIMIT 2",[du_current_academic_year()]);
+    wf_assert(count($historicalYears)===2,'Fixture has two past academic years');
+    foreach ($historicalYears as $historical) {
+        lf_query($db,"INSERT INTO siswa_tahun_ajaran(tahun_ajaran_id,no_induk,kelas,kelas_rombel_snapshot,status)
+            VALUES(?,?,'8','8','pindah')",[$historical['id'],$nis]);
+        $placement=$db->insert_id;
+        lf_query($db,"INSERT INTO tagihan_daftar_ulang(tahun_ajaran_id,penempatan_id,no_induk,kelas_snapshot,
+            tahun_ajaran_snapshot,nominal_awal,nominal_tagihan) VALUES(?,?,?,'8',?,100000,100000)",
+            [$historical['id'],$placement,$nis,$historical['label']]);
+    }
+    $bills=du_selectable_bills_payload($db,0,0,$nis)[$nis]??[];
+    wf_assert(count($bills)===2,'Both historical academic years are separately selectable');
+    $session=alumni_test_input($session,$nis);
+    alumni_test_post($session,2,$nis,'07',$year,[
+        'tagihan_daftar_ulang_id'=>$bills[0]['id'],'du_expected_total'=>$bills[0]['total'],
+        'du_expected_paid'=>$bills[0]['terbayar'],'uang_du'=>100000,
+    ]);
+    $remaining=du_selectable_bills_payload($db,0,0,$nis)[$nis]??[];
+    wf_assert(count($remaining)===1 && $remaining[0]['id']===$bills[1]['id'] && $remaining[0]['sisa']===100000.0,
+        'Paying one historical academic year leaves the other untouched');
+    echo "PASS alumni DU in multiple academic years\n";
+}
+
 $db = $koneksi;
 unit_set_context($db, 0);
 $actor = (int)hp_one($db,"SELECT id FROM admin WHERE role='super_admin' AND is_active=1 ORDER BY id LIMIT 1")['id'];
+if (getenv('SPP_QA_HISTORICAL_ALUMNI') === '1') {
+    $fixture=json_decode((string)getenv('SPP_QA_HISTORICAL_ALUMNI_FIXTURE'),true,512,JSON_THROW_ON_ERROR);
+    alumni_test_historical_du($db,$actor,$fixture);
+}
+if (in_array(getenv('SPP_QA_HISTORICAL_ALUMNI'), ['1','components'], true)) {
+    alumni_test_non_monthly($db,$actor);
+}
 $units = [];
 foreach ([[1,6,false], [2,9,false], [3,12,false], [1,6,true], [2,9,true], [3,12,true]] as [$unit,$grade,$legacy]) {
     $session = alumni_test_session($actor,$unit);

@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__.'/../includes/legacy_full.php';require_once __DIR__.'/../includes/legacy_billing.php';
+require_once __DIR__.'/../includes/legacy_alumni_du.php';
 $checks=0;function dup_check(bool $ok,string $message):void {global $checks;if(!$ok)throw new RuntimeException($message);$checks++;}
 $student=['migration_year'=>'2026/2027','source_row_key'=>'header','raw'=>['KELAS'=>'8A','potong_du'=>'500','DAFTAR_ULANG'=>'4500','tot_du'=>'4000']];
 $tariffs=['2026/2027'=>['8'=>[['Jumlah'=>'4500','_source_row_key'=>'tariff']]]];$p=ldu_source_proof($student,$tariffs,'2026/2027');
@@ -35,4 +36,24 @@ $admin=ldu_admin_proof(['known'=>false],['migration_year'=>'2026/2027','raw'=>[]
 $free=ldu_admin_proof(['known'=>true,'gross'=>3000000,'discount'=>3000000,'total'=>0],['source_row_key'=>'exempt'],[],['id'=>99,'kelas'=>'1','Jumlah'=>'3500000'],'2026/2027');dup_check((float)$free['total']===0.0,'Complete individual exemption survives an admin class tariff');
 $manual=ldu_admin_proof(['known'=>false],['settings'=>['billing_v1'=>['du_individual'=>['2026/2027'=>true]]]],['DAFTAR_ULANG'=>'0','potong_du'=>'0'],['id'=>99,'kelas'=>'1','Jumlah'=>'3500000'],'2026/2027');dup_check(!$manual['known'],'Explicit incomplete individual override is preserved rather than overwritten');
 $invalidDiscount=ldu_admin_proof(['known'=>false],['migration_year'=>'2026/2027','raw'=>['potong_du'=>'-1']],[],['id'=>99,'kelas'=>'1','Jumlah'=>'3500000'],'2026/2027');dup_check(!$invalidDiscount['known'],'Invalid individual discount is isolated instead of becoming a full-rate bill');
+$placements=['2019/2020'=>['kelas'=>'3'],'2020/2021'=>['kelas'=>'4'],'2021/2022'=>['kelas'=>'4'],'2022/2023'=>['kelas'=>'6']];
+dup_check(legacy_alumni_du_cohort_grade(1,'171899001','171899001',2023,'2021/2022',$placements,['5'],[])===5,'Cohort and corroborated placements resolve historical DU grade');
+dup_check(legacy_alumni_du_cohort_grade(1,'171899001','171899001',2023,'2017/2018',$placements,['1','2'],[])===1,'Corroborated cohort identifies first-grade PSB');
+dup_check(legacy_alumni_du_cohort_grade(1,'171899001','181999001',2023,'2021/2022',$placements,['5'],[])===null,'A remapped NIS with a different prefix cannot establish historical grade');
+dup_check(legacy_alumni_du_cohort_grade(1,'171899001','171899001',2024,'2021/2022',$placements,['5'],[])===null,'Nonstandard graduation span needs other evidence');
+dup_check(legacy_alumni_du_cohort_grade(1,'171899001','171899001',2023,'2021/2022',$placements,['5'],['4'])===null,'An explicit conflicting receipt grade is preserved');
+dup_check(legacy_alumni_du_cohort_grade(1,'171899001','171899001',2023,'2021/2022',[],['5'],[])===null,'NIS and recap without another placement remain unconfirmed');
+$lagged=['2020/2021'=>['kelas'=>'7'],'2021/2022'=>['kelas'=>'7'],'2022/2023'=>['kelas'=>'8']];
+$recaps=['2022/2023'=>[['grade'=>'9','amount'=>1000000]]];
+dup_check(legacy_alumni_du_cohort_grade(2,'202107123','202107123',2023,'2021/2022',$lagged,['8'],[],$recaps,['2022/2023'=>1000000])===8,'Matching recap and cash for another year can substantiate a one-grade lag');
+dup_check(legacy_alumni_du_cohort_grade(2,'202107123','202107123',2023,'2021/2022',$lagged,['8'],[],$recaps,['2022/2023'=>1000001])===null,'An unexplained receipt amount cannot substantiate a lag');
+$transfer=['2019/2020'=>['kelas'=>'2'],'2020/2021'=>['kelas'=>'3'],'2021/2022'=>['kelas'=>'3'],'2022/2023'=>['kelas'=>'5']];
+dup_check(legacy_alumni_du_cohort_grade(1,'192007123','192007123',2024,'2021/2022',$transfer,['4'],[])===4,'Shorter enrollment mapped by two separate placements');
+dup_check(legacy_alumni_du_cohort_grade(1,'192007123','192007123',2024,'2021/2022',['2020/2021'=>['kelas'=>'3']],['4'],[])===null,'Shorter enrollment without two placement anchors remains unresolved');
+$twoYearTransfer=['2024/2025'=>['kelas'=>'5'],'2025/2026'=>['kelas'=>'6']];
+$nextRecap=['2025/2026'=>[['grade'=>'6','amount'=>436500000]]];
+dup_check(legacy_alumni_du_cohort_grade(1,'242501123','242501123',2026,'2024/2025',$twoYearTransfer,['4','5'],[],$nextRecap,['2025/2026'=>436500000])===5,'A two-year transfer can be corroborated by both placements and next-year payment');
+dup_check(legacy_alumni_du_cohort_grade(1,'242501123','242501123',2026,'2024/2025',$twoYearTransfer,['4','5'],[],$nextRecap,['2025/2026'=>430000000])===null,'A two-year transfer with an unexplained payment difference needs evidence');
+dup_check(legacy_alumni_du_recap_matches_credit([['grade'=>'8','amount'=>232000000],['grade'=>'8','amount'=>232000000]],8,232000000),'Duplicate recap rows never multiply the DU payment');
+dup_check(!legacy_alumni_du_recap_matches_credit([['grade'=>'8','amount'=>232000000],['grade'=>'8','amount'=>250000000]],8,232000000),'Contradictory recaps for the same class are excluded');
 echo "PASS $checks DU planner checks; pure fixtures only.\n";

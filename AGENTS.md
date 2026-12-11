@@ -72,6 +72,15 @@ Rincian DU: [pelacakan otomatis dan pengujian](documentation/LEGACY_DU_TRACE_202
   tetap menerima tarif parsial; kenaikan kelas tidak membawa cakupan tahun lama;
   kredit, pembatalan/koreksi dan replay nol tetap terlindungi.
   Rincian: [kebijakan DU–PSB](documentation/DU_PSB_POLICY_20261027.md).
+- Cakupan PSB kelas SD 1, SMP 7, dan SMA 10 juga berlaku untuk pelacakan DU
+  historis alumni. Jika kelas awal pada tahun itu terbukti, catat cakupan melalui
+  mode `alumni_arrears` dan perlihatkan sebagai **Tercakup PSB** di Riwayat DU.
+  Pertahankan penerimaan Legacy, tagihan existing, dan status tahun ajaran.
+- Empat digit awal NIS dapat membantu pencocokan kelas pada DU historis alumni
+  jika NIS sumber dan tujuan memberi tahun masuk yang sama, rentang sampai
+  lulus cocok dengan jenjang, dan catatan kelas mendukung urutannya. Nomor urut
+  NIS tidak menetapkan periode atau nominal transaksi. Periode dan kredit DU
+  berasal dari rekap dan rincian arsip.
 
 - Penerbitan DU eksplisit melalui Master DU boleh untuk tahun berjalan dan tepat
   satu tahun berikutnya. Tahun mendatang memakai penempatan tujuan bila tersedia,
