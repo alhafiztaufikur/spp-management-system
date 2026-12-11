@@ -43,7 +43,7 @@ function class_label(array $class): string {
     if(class_is_alumni($class))return 'Alumni'.($class['graduation_year']??substr($class['kode_rombel'],6));
     $level = (int)($class['tingkat'] ?? $class['KELAS'] ?? 0);
     $code = strtoupper(trim((string)($class['kode_rombel'] ?? '')));
-    if ($level === 0 || $code === 'PSB') {
+    if ($kind === 'psb' || $level === 0) {
         return 'PSB';
     }
     if ((int)($class['is_placeholder'] ?? 0) === 1) {
@@ -64,6 +64,12 @@ function class_find(mysqli $db, int $classId, bool $activeOnly = false, bool $fo
     $stmt->close();
     if ($class) $class['label'] = class_label($class);
     return $class;
+}
+
+function class_edit_version(array $class): string {
+    return hash('sha256', json_encode([
+        $class['id'], $class['unit_id'], $class['tingkat'], $class['kode_rombel'], $class['is_active'], $class['updated_at'],
+    ], JSON_THROW_ON_ERROR));
 }
 
 function class_all(mysqli $db, bool $activeOnly = true, bool $includePlaceholder = true): array {
@@ -124,10 +130,10 @@ function class_students_for_manual_step(mysqli $db, int $level, string $targetYe
     return array_values(array_filter(promotion_roster($db,$ctx['source_year_id'],$level),static fn($r)=>$r['eligible']));
 }
 
-function class_students_missing_source_year(mysqli $db, string $targetYear): array {
+function class_count_students_missing_source_year(mysqli $db, string $targetYear): int {
     $sourceYear = class_previous_academic_year_label($targetYear);
     $range = unit_level_between_sql();
-    $stmt = $db->prepare("SELECT s.NO_INDUK,s.NAMA
+    $stmt = $db->prepare("SELECT COUNT(*)
         FROM siswa s LEFT JOIN master_kelas mk ON mk.id=s.master_kelas_id
         LEFT JOIN siswa_tahun_ajaran source_sta ON source_sta.no_induk=s.NO_INDUK AND source_sta.unit_id=s.unit_id
           AND source_sta.tahun_ajaran_id=(SELECT id FROM tahun_ajaran WHERE label=? LIMIT 1)
@@ -136,13 +142,12 @@ function class_students_missing_source_year(mysqli $db, string $targetYear): arr
         WHERE s.is_active=1
           AND COALESCE(mk.tingkat,CAST(s.KELAS AS UNSIGNED)) {$range}
           AND source_sta.id IS NULL AND target_sta.id IS NULL
-          AND NOT EXISTS(SELECT 1 FROM siswa_tahun_ajaran later_sta JOIN tahun_ajaran later_ta ON later_ta.id=later_sta.tahun_ajaran_id AND later_ta.unit_id=later_sta.unit_id WHERE later_sta.unit_id=s.unit_id AND later_sta.no_induk=s.NO_INDUK AND later_ta.label>?)
-        ORDER BY s.NAMA");
+          AND NOT EXISTS(SELECT 1 FROM siswa_tahun_ajaran later_sta JOIN tahun_ajaran later_ta ON later_ta.id=later_sta.tahun_ajaran_id AND later_ta.unit_id=later_sta.unit_id WHERE later_sta.unit_id=s.unit_id AND later_sta.no_induk=s.NO_INDUK AND later_ta.label>?)");
     $stmt->bind_param('sss', $sourceYear, $targetYear, $sourceYear);
     $stmt->execute();
-    $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $count = (int)$stmt->get_result()->fetch_row()[0];
     $stmt->close();
-    return $rows;
+    return $count;
 }
 
 function class_target_rombel_options(mysqli $db, int $level): array {
@@ -218,8 +223,8 @@ function class_disable_empty_rombel(mysqli $db): int {
     try {
         promotion_actor_lock($db);
         // Promotions and student edits lock this same class row before assigning it.
-        $classes = $db->query('SELECT id FROM master_kelas
-            WHERE tingkat>0 AND is_placeholder=0 AND is_active=1 ORDER BY id FOR UPDATE')->fetch_all(MYSQLI_ASSOC);
+        $classes = $db->query("SELECT id FROM master_kelas
+            WHERE jenis='reguler' AND tingkat>0 AND is_placeholder=0 AND is_active=1 ORDER BY id FOR UPDATE")->fetch_all(MYSQLI_ASSOC);
         $occupied = $db->prepare('SELECT COUNT(*) total FROM siswa WHERE master_kelas_id=? AND is_active=1');
         $disable = $db->prepare('UPDATE master_kelas SET is_active=0 WHERE id=? AND is_active=1');
         $affected = 0;
@@ -243,8 +248,7 @@ function class_disable_empty_rombel(mysqli $db): int {
 function class_enable_all_rombel(mysqli $db): int {
     $stmt = $db->prepare("UPDATE master_kelas
         SET is_active = 1
-        WHERE jenis='reguler' AND tingkat>0 AND is_placeholder = 0 AND UPPER(kode_rombel) NOT LIKE 'ALUMNI%'
-          AND is_active = 0");
+        WHERE jenis='reguler' AND tingkat>0 AND is_placeholder=0 AND is_active=0");
     $stmt->execute();
     $affected = $stmt->affected_rows;
     $stmt->close();
@@ -299,7 +303,9 @@ function class_sync_student_current_year(
     float $spp,
     float $komite,
     bool $active = true,
-    ?array &$syncResult = null
+    ?array &$syncResult = null,
+    ?string $komiteStartMonth = null,
+    bool $restoringArchive = false
 ): ?int {
     $syncResult = [
         'tahun_ajaran' => du_current_academic_year(),
@@ -315,12 +321,15 @@ function class_sync_student_current_year(
         return null;
     }
     $academicLabel = du_current_academic_year();
-    $stmt = $db->prepare('SELECT MAX(ta.label) AS latest_year FROM siswa_tahun_ajaran sta JOIN tahun_ajaran ta ON ta.id=sta.tahun_ajaran_id WHERE sta.no_induk=? AND sta.status<>\'dibatalkan\'');
-    $stmt->bind_param('s', $noInduk);
+    $stmt = $db->prepare("SELECT MAX(ta.label) AS latest_year
+        FROM siswa_tahun_ajaran sta JOIN tahun_ajaran ta ON ta.id=sta.tahun_ajaran_id AND ta.unit_id=sta.unit_id
+        WHERE sta.no_induk=? AND sta.status<>'dibatalkan' AND (sta.kelas NOT IN ('0','PSB') OR ta.label>=?)");
+    $stmt->bind_param('ss', $noInduk, $academicLabel);
     $stmt->execute();
     $latestYear = (string)($stmt->get_result()->fetch_assoc()['latest_year'] ?? '');
     $stmt->close();
-    if ($latestYear !== '' && strcmp($latestYear, $academicLabel) < 0 && empty($GLOBALS['sout_returning_nis'][$db->thread_id][$noInduk])) {
+    if ($latestYear !== '' && strcmp($latestYear, $academicLabel) < 0 && !$restoringArchive
+        && empty($GLOBALS['sout_returning_nis'][$db->thread_id][$noInduk])) {
         throw new RuntimeException('Riwayat kelas tahun ajaran berjalan belum ada. Proses kenaikan kelas siswa terlebih dahulu.');
     }
     if ($latestYear !== '' && strcmp($latestYear, $academicLabel) > 0) {
@@ -388,6 +397,9 @@ function class_sync_student_current_year(
         $syncResult[$sppPaid > .001 ? 'locked' : 'synced'][] = 'spp';
     } else {
         $syncResult['unchanged'][] = 'spp';
+    }
+    if ($placementId > 0 && $komiteStartMonth !== null) {
+        $syncResult['komite_start_changed'] = komite_set_start_month($db, $placementId, $komiteStartMonth, false);
     }
     if ($placementId > 0 && $status === 'aktif') {
         require_once __DIR__.'/psb_spp.php';

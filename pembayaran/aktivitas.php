@@ -12,6 +12,7 @@ try {
     $rawId=$_GET['id']??'';if(!is_scalar($rawId)||!preg_match('/^-?[1-9][0-9]*$/D',(string)$rawId)) throw new InvalidArgumentException('Nomor transaksi tidak valid.');
     $id=(int)$rawId;
     authorization_read_unit($koneksi,$_GET['unit_id']??null);
+    session_write_close();
     if($id<-1000000000){require_once __DIR__.'/../includes/legacy_transactions.php';$events=lt_events($koneksi,-$id-1000000000);}else $events=authorization_history_events($koneksi,$id);
     if (!$events) { http_response_code(404); echo json_encode(['ok'=>false,'message'=>'Riwayat transaksi tidak ditemukan pada unit ini.']); exit; }
     $labels=payment_activity_labels(); $rows=[]; $identity=[];

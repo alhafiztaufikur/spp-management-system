@@ -81,46 +81,58 @@ document.addEventListener('DOMContentLoaded', function () {
     });
   });
 
-  const classHistoryToggles = Array.from(document.querySelectorAll('.student-class-history-toggle[aria-controls]'));
+  const classHistoryToggles = document.querySelectorAll('.student-class-history-toggle[aria-controls]');
+  if (!classHistoryToggles.length) return;
+
   const classHistoryMobile = window.matchMedia('(max-width: 900px)');
-  const syncClassHistoryHeight = detail => {
-    if (!detail) return;
-    detail.style.removeProperty('height');
-    if (detail.hidden || !classHistoryMobile.matches) return;
-    const panel = detail.querySelector('.student-class-history-panel');
-    if (panel) detail.style.height = Math.ceil(panel.getBoundingClientRect().height) + 'px';
+  let openHistory = null;
+  let historyObserver;
+  const syncClassHistoryHeight = () => {
+    if (!openHistory || !classHistoryMobile.matches) return;
+    const { detail, panel } = openHistory;
+    const height = Math.ceil(panel.getBoundingClientRect().height) + 'px';
+    if (detail.style.height !== height) detail.style.height = height;
   };
+  const observeOpenHistory = () => {
+    historyObserver?.disconnect();
+    if (!openHistory) return;
+    if (!classHistoryMobile.matches) {
+      openHistory.detail.style.removeProperty('height');
+      return;
+    }
+    syncClassHistoryHeight();
+    if ('ResizeObserver' in window) {
+      historyObserver ??= new ResizeObserver(syncClassHistoryHeight);
+      historyObserver.observe(openHistory.panel);
+    }
+  };
+  const setHistoryExpanded = (button, expanded) => {
+    button.setAttribute('aria-expanded', String(expanded));
+    button.setAttribute('aria-label', (expanded ? 'Tutup' : 'Buka') + ' Riwayat Kelas ' + (button.dataset.studentName || 'siswa'));
+  };
+
   classHistoryToggles.forEach(button => {
     const detail = document.getElementById(button.getAttribute('aria-controls'));
     const panel = detail?.querySelector('.student-class-history-panel');
-    if (panel && 'ResizeObserver' in window) {
-      new ResizeObserver(() => syncClassHistoryHeight(detail)).observe(panel);
-    }
+    if (!panel) return;
     button.addEventListener('click', event => {
       event.stopPropagation();
-      if (!detail) return;
       const opening = detail.hidden;
-      if (opening) {
-        classHistoryToggles.forEach(otherButton => {
-          if (otherButton === button) return;
-          const otherDetail = document.getElementById(otherButton.getAttribute('aria-controls'));
-          if (otherDetail) {
-            otherDetail.hidden = true;
-            syncClassHistoryHeight(otherDetail);
-          }
-          otherButton.setAttribute('aria-expanded', 'false');
-          otherButton.setAttribute('aria-label', 'Buka Riwayat Kelas ' + (otherButton.dataset.studentName || 'siswa'));
-        });
+      if (openHistory) {
+        openHistory.detail.hidden = true;
+        openHistory.detail.style.removeProperty('height');
+        setHistoryExpanded(openHistory.button, false);
       }
-      detail.hidden = !opening;
-      syncClassHistoryHeight(detail);
-      button.setAttribute('aria-expanded', String(opening));
-      button.setAttribute('aria-label', (opening ? 'Tutup' : 'Buka') + ' Riwayat Kelas ' + (button.dataset.studentName || 'siswa'));
+      openHistory = opening ? { button, detail, panel } : null;
+      if (openHistory) {
+        detail.hidden = false;
+        setHistoryExpanded(button, true);
+      }
+      observeOpenHistory();
     });
   });
-  window.addEventListener('resize', () => {
-    classHistoryToggles.forEach(button => syncClassHistoryHeight(document.getElementById(button.getAttribute('aria-controls'))));
-  });
+  classHistoryMobile.addEventListener('change', observeOpenHistory);
+  if (!('ResizeObserver' in window)) window.addEventListener('resize', syncClassHistoryHeight);
 });
 
 /* ── Live Clock ──────────────────────────── */
@@ -2177,6 +2189,7 @@ function initPromotionBatchSelector() {
   form.dataset.promotionReady = '1';
 
   const normalize = value => (value || '').toLocaleLowerCase('id-ID').trim();
+  const searchText = rows.map(row => normalize(row.dataset.search));
   const checkboxFor = row => row.querySelector('input[type="checkbox"][name="selected_students[]"]');
   const selectedRows = () => rows.filter(row => checkboxFor(row)?.checked);
 
@@ -2186,7 +2199,10 @@ function initPromotionBatchSelector() {
       const isSelected = !!checkboxFor(row)?.checked;
       const target = row.querySelector('select[name^="target_master_kelas_id"]');
       row.classList.toggle('is-selected', isSelected);
-      if (target) target.disabled = !isSelected;
+      if (target && target.disabled === isSelected) {
+        target.disabled = !isSelected;
+        if (isSelected && target.hasAttribute('data-defer-dropdown')) window.enhanceSppDropdown?.(target);
+      }
     });
     if (selectedCount) selectedCount.textContent = selected.length + ' siswa dipilih';
     if (submitSummary) {
@@ -2204,11 +2220,12 @@ function initPromotionBatchSelector() {
     const query = normalize(search?.value);
     const querySubmit=document.getElementById('promotion-search-submit');if(querySubmit)querySubmit.value=search?.value||'';
     const source = sourceFilter?.value || '';
+    const sources = sourceFilter?.multiple ? new Set(window.sppSelectedValues(sourceFilter)) : null;
     const sourceSubmit=document.getElementById('promotion-source-rombel-submit');if(sourceSubmit)sourceSubmit.value=source;
     let shown = 0;
-    rows.forEach(row => {
-      const matchesSearch = !query || normalize(row.dataset.search).includes(query);
-      const matchesSource = sourceFilter?.multiple ? window.sppSelectedValues(sourceFilter).includes(row.dataset.sourceRombel) : (!source || row.dataset.sourceRombel === source);
+    rows.forEach((row, index) => {
+      const matchesSearch = !query || searchText[index].includes(query);
+      const matchesSource = sources ? sources.has(row.dataset.sourceRombel) : (!source || row.dataset.sourceRombel === source);
       const visible = matchesSearch && matchesSource;
       row.hidden = !visible;
       if (visible) shown++;
@@ -2797,11 +2814,16 @@ function refreshBiayaLainOptions() {
 }
 
 let biayaLainBillsRequestId = 0;
-function refreshBiayaLainBillsFromServer(noInduk) {
+function refreshBiayaLainBillsFromServer(noInduk, includeVisibleBills = false) {
   const url = window.sppOtherFeeBillsUrl || '';
   if (!url || !noInduk) return;
   const requestId = ++biayaLainBillsRequestId;
-  fetch(url + '?'+new URLSearchParams({no_induk:noInduk,unit_id:String(window.sppPaymentHistoryUnit),student_id:selectedStudentOption()?.dataset.studentId||'0'}), {
+  const params = new URLSearchParams({no_induk:noInduk,unit_id:String(window.sppPaymentHistoryUnit),student_id:selectedStudentOption()?.dataset.studentId||'0'});
+  if (includeVisibleBills) {
+    const selectedBills = [...document.querySelectorAll('.biaya-lain-select')].map(select => select.value).filter(id => /^[1-9][0-9]*$/.test(id));
+    if (selectedBills.length) params.set('visible_bills', selectedBills.join(','));
+  }
+  fetch(url + '?' + params, {
     headers: { 'Accept': 'application/json' },
     cache: 'no-store'
   })
@@ -3169,13 +3191,16 @@ function initReportDateRangePickers() {
     picker._rangePanel = popover;
     const hiddenStart = picker.querySelector('input[type="hidden"][name="tanggal_awal"]');
     const hiddenEnd = picker.querySelector('input[type="hidden"][name="tanggal_akhir"]');
+    const allPeriods = picker.querySelector('[data-range-all-periods]');
     const startInput = picker.querySelector('[data-range-start]');
     const endInput = picker.querySelector('[data-range-end]');
     const applyButton = picker.querySelector('[data-range-apply]');
     if (!button || !valueLabel || !popover || !hiddenStart || !hiddenEnd || !startInput || !endInput) return;
 
     const syncLabel = () => {
-      valueLabel.textContent = reportRangeDisplayLabel(hiddenStart.value, hiddenEnd.value, picker.dataset.emptyLabel);
+      valueLabel.textContent = allPeriods?.value === '1'
+        ? picker.dataset.emptyLabel
+        : reportRangeDisplayLabel(hiddenStart.value, hiddenEnd.value, picker.dataset.emptyLabel);
     };
     const syncInputsFromHidden = () => {
       startInput.value = hiddenStart.value;
@@ -3188,6 +3213,7 @@ function initReportDateRangePickers() {
       if (start && end && start > end) [start, end] = [end, start];
       hiddenStart.value = start;
       hiddenEnd.value = end || start;
+      if (allPeriods) allPeriods.value = '0';
       syncInputsFromHidden();
       syncLabel();
       closeReportDateRangePicker(picker);

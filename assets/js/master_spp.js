@@ -32,33 +32,64 @@ document.addEventListener('DOMContentLoaded', function () {
     const target = panels.find(panel => '#' + panel.id === location.hash);
     activate(target?.dataset.sppPanel || 'students', false);
   });
-  document.querySelectorAll('.rupiah-input').forEach(input => input.addEventListener('input', () => {
-    const n = input.value.replace(/\D/g, ''); input.value = n ? Number(n).toLocaleString('id-ID') : '';
+  document.querySelectorAll('#spp-rate-form .rupiah-input').forEach(input => input.addEventListener('input', () => {
+    const [whole, fraction] = input.value.replace(/[^\d,]/g, '').split(',');
+    if (!whole && fraction === undefined) return;
+    const integer = (whole || '0').replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+    const next = integer + (fraction === undefined ? '' : ',' + fraction.slice(0, 2));
+    if (input.value !== next) input.value = next;
   }));
-  document.getElementById('spp-rate-form')?.addEventListener('submit', event => event.currentTarget.querySelectorAll('.rupiah-input').forEach(input => { input.value = input.value.replace(/\./g, ''); }));
-  const rows = [...document.querySelectorAll('.spp-publish-row')];
+  const form = document.getElementById('spp-publish-form');
+  const rows = [...form.querySelectorAll('.spp-publish-row')].map(row => ({
+    row, checkbox: row.querySelector('[name="selected_students[]"]'), month: row.querySelector('select[name^="start_month["]'),
+  }));
   const search = document.getElementById('spp-student-search');
   const filter = document.getElementById('spp-rombel-filter');
   const count = document.getElementById('spp-selected-count');
   const submit = document.getElementById('spp-submit-button');
-  function refresh() {
-    let visible = 0, selected = 0;
-    const term = search.value.toLowerCase(), rombels = window.sppSelectedValues(filter);
-    rows.forEach(row => {
-      const show = (!term || row.dataset.search.includes(term)) && rombels.includes(row.dataset.rombel);
-      const checked = row.querySelector('input[type=checkbox]').checked;
-      row.hidden = !show; row.classList.toggle('is-selected', checked);
-      if (show) visible++; if (checked) selected++;
+  form.addEventListener('formdata', ({formData}) => {
+    const selected = rows.filter(({checkbox}) => checkbox.checked && !checkbox.disabled);
+    formData.delete('selected_students[]');
+    rows.forEach(({month}) => { if (month) formData.delete(month.name); });
+    formData.set('spp_selection', JSON.stringify(selected.map(({checkbox,month}) => [checkbox.value, month?.value ?? null])));
+  });
+  function filterRows() {
+    let visible = 0;
+    const term = search.value.trim().toLocaleLowerCase('id-ID');
+    const rombels = new Set(window.sppSelectedValues(filter));
+    rows.forEach(({row}) => {
+      const show = (!term || row.dataset.search.includes(term)) && rombels.has(row.dataset.rombel);
+      if (row.hidden === show) row.hidden = !show;
+      if (show) visible++;
     });
     document.getElementById('spp-visible-count').textContent = visible + ' siswa ditampilkan';
+    document.getElementById('spp-search-empty').hidden = visible > 0 || rows.length === 0;
+  }
+  function refreshSelection() {
+    let selected = 0;
+    rows.forEach(({row,checkbox}) => {
+      const checked = checkbox.checked && !checkbox.disabled;
+      row.classList.toggle('is-selected', checked);
+      if (checked) selected++;
+    });
     count.textContent = selected + ' siswa dipilih';
     document.getElementById('spp-submit-summary').textContent = selected ? selected + ' siswa siap diterbitkan' : 'Belum ada siswa dipilih';
-    document.getElementById('spp-search-empty').hidden = visible > 0 || rows.length === 0;
-    if (submit) submit.disabled = !selected || submit.closest('form').hidden;
+    if (submit) submit.disabled = !selected || form.dataset.sppSubmitting === '1';
   }
-  search?.addEventListener('input', refresh); filter?.addEventListener('change', refresh);
-  rows.forEach(row => row.querySelector('input[type=checkbox]').addEventListener('change', refresh));
-  document.getElementById('spp-select-visible')?.addEventListener('click', () => { rows.filter(row => !row.hidden).forEach(row => { row.querySelector('input').checked = true; }); refresh(); });
-  document.getElementById('spp-clear-selection')?.addEventListener('click', () => { rows.forEach(row => { row.querySelector('input').checked = false; }); refresh(); });
-  refresh(); autoHideFlash();
+  search.addEventListener('input', filterRows);
+  filter.addEventListener('change', filterRows);
+  form.addEventListener('change', event => {
+    if (event.target.name === 'selected_students[]') refreshSelection();
+  });
+  document.getElementById('spp-select-visible').addEventListener('click', () => {
+    rows.forEach(({row,checkbox}) => { if (!row.hidden && !checkbox.disabled) checkbox.checked = true; });
+    refreshSelection();
+  });
+  document.getElementById('spp-clear-selection').addEventListener('click', () => {
+    rows.forEach(({checkbox}) => { checkbox.checked = false; });
+    refreshSelection();
+  });
+  filterRows();
+  refreshSelection();
+  autoHideFlash();
 });

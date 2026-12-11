@@ -48,7 +48,8 @@ function authorization_read_unit(mysqli $db, $raw): int {
     $unit=(int)$raw;
     if ($scope!==0 && $unit!==$scope) throw new RuntimeException('Riwayat tidak ditemukan pada cakupan akses Anda.');
     if ($scope===0 && !operational_role()) throw new RuntimeException('Akses tidak diizinkan.');
-    unit_set_context($db,$unit); return $unit;
+    if((int)($GLOBALS['app_unit_id']??-1)!==$unit)unit_set_context($db,$unit);
+    return $unit;
 }
 function authorization_event_model(array $e): array {
     $before=json_decode($e['before_snapshot']??'null',true);
@@ -59,7 +60,7 @@ function authorization_event_model(array $e): array {
     if ($e['action']==='deleted') $changes[]=['label'=>'Status transaksi','before'=>'Aktif','after'=>'Dihapus'];
     foreach($changes as &$change) if($change['label']==='Biaya Lain') $change['label']='Total Daftar Ulang dan Biaya Lain'; unset($change);
     return ['action'=>$e['action'],'label'=>!empty($e['reconstructed'])?'Catatan sumber Legacy':(payment_activity_labels()[$e['action']]??'Tidak tercatat'),
-        'name'=>$e['actor_name']?:'Tidak tercatat','username'=>$e['actor_username']??'','role'=>$e['actor_role']??'',
+        'name'=>($e['actor_name']??'')?:'Tidak tercatat','username'=>$e['actor_username']??'','role'=>$e['actor_role']??'',
         'time'=>spp_date_label($e['occurred_at'],true,$e['time_precision']??null),'authorization_id'=>$e['authorization_id']??null,
         'note'=>$e['note']??'','reconstructed'=>(bool)($e['reconstructed']??false),'changes'=>$changes,
         'proposed'=>str_starts_with($e['action'],'request_')];
@@ -69,11 +70,16 @@ function authorization_detail_model(mysqli $db, int $id, bool $queue, string $so
     $request=null;
     if($queue) {
         $request=transaction_authorization_find($db,$id);
-        if(!$request || (isRole('kasir') && (int)$request['requested_by']!==(int)$_SESSION['admin_id'])) throw new RuntimeException('Pengajuan tidak ditemukan pada cakupan akses Anda.');
+        if(!$request || $request['status']!=='pending' || (isRole('kasir') && (int)$request['requested_by']!==(int)$_SESSION['admin_id'])) throw new RuntimeException('Pengajuan tidak ditemukan atau sudah diproses.');
         $snapshot=json_decode($request['before_snapshot'],true);
         $paymentId=(int)($request['bayar_id']??$snapshot['payment']['id']??0);
     } else $paymentId=$id;
-    if($paymentId<-1000000000){require_once __DIR__.'/legacy_transactions.php';$lm=lt_model($db,-$paymentId-1000000000,(bool)lop_record($db,'payment',-$paymentId-1000000000)['cancelled']);$events=$lm['events'];}else $events=null;
+    if($paymentId<-1000000000){
+        require_once __DIR__.'/legacy_transactions.php';
+        $events=lt_events($db,-$paymentId-1000000000);
+    }else{
+        $events=null;
+    }
     if($events===null&&!authorization_history_can_read($db,$paymentId)) throw new RuntimeException('Riwayat tidak ditemukan pada cakupan akses Anda.');
     $events??=authorization_history_events($db,$paymentId);
     if(!$events) throw new RuntimeException('Riwayat tidak ditemukan pada cakupan akses Anda.');
@@ -90,7 +96,7 @@ function authorization_detail_model(mysqli $db, int $id, bool $queue, string $so
             'label'=>transaction_authorization_action_label($request['action']),'authorization_id'=>$request['id']];
     }
     return ['id'=>$paymentId,'unit_id'=>(int)$events[0]['unit_id'],'unit'=>unit_label((int)$events[0]['unit_id']),
-        'reference'=>'TRX-'.str_pad((string)$paymentId,6,'0',STR_PAD_LEFT),'student'=>$identity['NAMA']??'Tidak tercatat',
+        'reference'=>authorization_reference($paymentId,(int)$events[0]['unit_id'],'pembayaran'),'student'=>$identity['NAMA']??'Tidak tercatat',
         'nis'=>$identity['NO_INDUK']??'Tidak tercatat','latest'=>$latest,'events'=>$rows,'request'=>$request];
 }
 function authorization_render_detail(array $model): void {
@@ -107,9 +113,9 @@ function authorization_render_detail(array $model): void {
     <?php if($request['status']==='pending' && empty($model['readonly']) && !unit_all_readonly()):
         $token=authorization_escape($_SESSION['csrf_transaction_authorization']??''); ?>
         <?php if((int)$request['requested_by']===(int)$_SESSION['admin_id']): ?>
-        <form data-auth-kind="<?= authorization_escape($request['action']) ?>" data-auth-reference="<?= authorization_escape($model['reference']) ?>" data-auth-student="<?= authorization_escape($model['student']) ?>" method="post" action="otorisasi_transaksi.php" data-auth-confirm="Batalkan permintaan ini?"><input type="hidden" name="csrf_token" value="<?= $token ?>"><input type="hidden" name="request_id" value="<?= (int)$request['id'] ?>"><input type="hidden" name="action" value="cancel"><button class="btn btn-ghost" type="submit">Batalkan Permintaan</button></form>
+        <form data-auth-kind="<?= authorization_escape($request['action']) ?>" data-auth-reference="<?= authorization_escape($model['reference']) ?>" data-auth-student="<?= authorization_escape($model['student']) ?>" method="post" action="otorisasi_transaksi.php" data-auth-confirm="Batalkan permintaan ini?"><input type="hidden" name="csrf_token" value="<?= $token ?>"><input type="hidden" name="_operational_unit" value="<?= unit_active_id() ?>"><input type="hidden" name="request_id" value="<?= (int)$request['id'] ?>"><input type="hidden" name="action" value="cancel"><button class="btn btn-ghost" type="submit">Batalkan Permintaan</button></form>
         <?php elseif(unit_is_super()): ?>
-        <div class="auth-decision"><p>Keputusan hanya dapat diberikan oleh Super Admin.</p><form data-auth-kind="<?= authorization_escape($request['action']) ?>" data-auth-reference="<?= authorization_escape($model['reference']) ?>" data-auth-student="<?= authorization_escape($model['student']) ?>" method="post" action="pembayaran/proses.php" data-auth-confirm="Setujui dan terapkan perubahan transaksi ini?"><input type="hidden" name="csrf_token" value="<?= $token ?>"><input type="hidden" name="request_id" value="<?= (int)$request['id'] ?>"><input type="hidden" name="aksi" value="otorisasi_setujui"><label>Catatan persetujuan (opsional)<textarea class="field-input" name="decision_note" maxlength="1000" rows="2"></textarea></label><button class="btn btn-primary" type="submit">Setujui dan Terapkan</button></form><form data-auth-kind="<?= authorization_escape($request['action']) ?>" data-auth-reference="<?= authorization_escape($model['reference']) ?>" data-auth-student="<?= authorization_escape($model['student']) ?>" method="post" action="otorisasi_transaksi.php" data-auth-confirm="Tolak pengajuan ini?"><input type="hidden" name="csrf_token" value="<?= $token ?>"><input type="hidden" name="request_id" value="<?= (int)$request['id'] ?>"><input type="hidden" name="action" value="reject"><label>Alasan penolakan<textarea class="field-input" name="decision_note" maxlength="1000" rows="2" required></textarea></label><button class="btn btn-danger" type="submit">Tolak</button></form></div>
+        <div class="auth-decision"><p>Keputusan hanya dapat diberikan oleh Super Admin.</p><form data-auth-kind="<?= authorization_escape($request['action']) ?>" data-auth-reference="<?= authorization_escape($model['reference']) ?>" data-auth-student="<?= authorization_escape($model['student']) ?>" method="post" action="pembayaran/proses.php" data-auth-confirm="Setujui dan terapkan perubahan transaksi ini?"><input type="hidden" name="csrf_token" value="<?= $token ?>"><input type="hidden" name="_operational_unit" value="<?= unit_active_id() ?>"><input type="hidden" name="request_id" value="<?= (int)$request['id'] ?>"><input type="hidden" name="aksi" value="otorisasi_setujui"><label>Catatan persetujuan (opsional)<textarea class="field-input" name="decision_note" maxlength="1000" rows="2"></textarea></label><button class="btn btn-primary" type="submit">Setujui dan Terapkan</button></form><form data-auth-kind="<?= authorization_escape($request['action']) ?>" data-auth-reference="<?= authorization_escape($model['reference']) ?>" data-auth-student="<?= authorization_escape($model['student']) ?>" method="post" action="otorisasi_transaksi.php" data-auth-confirm="Tolak pengajuan ini?"><input type="hidden" name="csrf_token" value="<?= $token ?>"><input type="hidden" name="_operational_unit" value="<?= unit_active_id() ?>"><input type="hidden" name="request_id" value="<?= (int)$request['id'] ?>"><input type="hidden" name="action" value="reject"><label>Alasan penolakan<textarea class="field-input" name="decision_note" maxlength="1000" rows="2" required></textarea></label><button class="btn btn-danger" type="submit">Tolak</button></form></div>
         <?php else: ?><p class="auth-readonly">Hanya Super Admin yang dapat menyetujui atau menolak pengajuan.</p><?php endif; ?>
     <?php elseif($request['status']==='pending'): ?><p class="auth-readonly">Pilih unit pengajuan di sidebar untuk memberi keputusan.</p><?php endif; ?>
     <?php endif; ?>

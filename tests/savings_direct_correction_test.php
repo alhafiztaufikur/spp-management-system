@@ -85,6 +85,13 @@ foreach([1,2,3] as $unit){
     direct_assert((bool)$owner,'Missing reconciled non-student fixture');
     $accountId=(int)$owner['id'];
     $bank=lop_bank_new($db,$actors['super_admin'],$unit,$accountId,['amount'=>'250.00','direction'=>'in','date'=>$date,'note'=>'Uji setoran rekening'],bin2hex(random_bytes(32)));
+    $previousBalance=lf_cents($owner['balance']);
+    $earlier=date('Y-m-d H:i:s',strtotime($date)-1);
+    direct_denied(fn()=>lop_bank_new($db,$actors['super_admin'],$unit,$accountId,[
+        'amount'=>lf_money($previousBalance+1),'direction'=>'out','date'=>$earlier,'note'=>'Uji penarikan sebelum setoran',
+    ],bin2hex(random_bytes(32))),'A later deposit incorrectly funds an earlier withdrawal');
+    direct_assert(lf_cents(lf_one($db,'SELECT balance FROM legacy_op_accounts WHERE owner_id=?',[$accountId])['balance'])
+        ===$previousBalance+25000,'Rejected withdrawal changed the bank balance');
     $bankId=-1000000000-$bank['id'];
     direct_session($db,$actors['admin'],'admin',$unit);
     $edit['expected_hash']=direct_row_hash($db,'masuk',$bankId);$edit['nominal']='300,25';
@@ -102,6 +109,12 @@ foreach([1,2,3] as $unit){
     direct_assert(!empty(savings_transaction($db,'masuk',$bankId)['deleted']),'Missing account archive detail');
     $filtered=mh_savings_archived_rows($db,['owner_id'=>$accountId,'all_periods'=>'1'],['values'=>['*']],['*'],'','');
     direct_assert(in_array($bankId,array_map('intval',array_column($filtered,'id')),true),'Missing account archive row');
+    $archiveQuery=mh_savings_archive_query($db,['all_periods'=>'1','nis'=>$nis],['values'=>['*']],['*'],'','');
+    $archivePage=mh_savings_history_page($db,$archiveQuery,1,10,'masuk',$in,true);
+    $archivedRows=array_column($archivePage['rows'],null,'jenis');
+    direct_assert($archivePage['total']===2&&$archivedRows['masuk']['deleted']&&$archivedRows['keluar']['deleted']
+        &&(float)$archivePage['summary']['total_masuk']===300.25&&(float)$archivePage['summary']['total_keluar']===60.25,
+        'Archive pagination and summary preserve both historical amounts');
     direct_assert(str_contains(savings_activity_html($db,savings_transaction($db,'masuk',$bankId)),$reason),'Missing account audit');
     direct_assert(lf_one($db,'SELECT balance FROM legacy_op_accounts WHERE owner_id=?',[$accountId])['balance']===$owner['balance'],'Account archive balance differs');
     $legacy=lf_one($db,"SELECT id,IF(incoming>0,'masuk','keluar') jenis FROM legacy_op_journals WHERE origin='legacy' AND cancelled=0 LIMIT 1");

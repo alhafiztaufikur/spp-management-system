@@ -13,12 +13,13 @@ function history_operator_options(mysqli $db): array
         $actors[(string)$actor['id']] = $actor['nama'].(!empty($actor['username']) ? ' (@'.$actor['username'].')' : '');
     }
     if (payment_activity_ready($db)) {
-        $rows = $db->query("SELECT a.actor_id,a.actor_name,a.actor_username FROM pembayaran_aktivitas a
+        $rows = hp_rows($db,"SELECT a.actor_id,a.actor_name,a.actor_username FROM pembayaran_aktivitas a
             WHERE a.action='created' AND a.actor_id>0
+            AND NOT EXISTS(SELECT 1 FROM admin current_actor WHERE current_actor.id=a.actor_id AND $where)
             AND NOT EXISTS(SELECT 1 FROM pembayaran_aktivitas earlier WHERE earlier.unit_id=a.unit_id
                 AND earlier.payment_id=a.payment_id AND earlier.action='created'
                 AND (earlier.occurred_at<a.occurred_at OR (earlier.occurred_at=a.occurred_at AND earlier.id<a.id)))
-            ORDER BY a.occurred_at DESC,a.id DESC")->fetch_all(MYSQLI_ASSOC);
+            ORDER BY a.occurred_at DESC,a.id DESC");
         foreach ($rows as $actor) {
             $actors[(string)$actor['actor_id']] ??= ($actor['actor_name'] ?: 'Operator #'.$actor['actor_id'])
                 .(!empty($actor['actor_username']) ? ' (@'.$actor['actor_username'].')' : '');

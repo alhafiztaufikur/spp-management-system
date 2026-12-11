@@ -4,21 +4,27 @@ require_once __DIR__.'/psb_spp.php';
 require_once __DIR__.'/legacy_full_read.php';
 
 /** One roster for issuance, individual tariffs and the master summary; no writes on reads. */
-function spa_roster(mysqli $db,string $year,?array &$readEvidence=null): array {
+function spa_roster(mysqli $db,string $year,?array &$readEvidence=null,?int $studentId=null): array {
     if(unit_active_id()===0){
         $had=array_key_exists('active_unit_id',$_SESSION);$saved=$_SESSION['active_unit_id']??null;$context=(int)($GLOBALS['app_unit_id']??0);$rows=[];
-        try{foreach([1,2,3] as $unit){$_SESSION['active_unit_id']=$unit;unit_set_context($db,$unit);$rows+=spa_roster($db,$year);}}
+        try{foreach([1,2,3] as $unit){$_SESSION['active_unit_id']=$unit;unit_set_context($db,$unit);$unitEvidence=null;$rows+=spa_roster($db,$year,$unitEvidence,$studentId);}}
         finally{if($had)$_SESSION['active_unit_id']=$saved;else unset($_SESSION['active_unit_id']);unit_set_context($db,$context);}return $rows;
     }
     $placements=[];$pending=[];$out=[];$counts=[];$current=du_current_academic_year();
-    $students=hp_rows($db,'SELECT s.*,m.jenis rombel_jenis FROM siswa s LEFT JOIN master_kelas m ON m.id=s.master_kelas_id AND m.unit_id=s.unit_id ORDER BY s.id');
+    $students=hp_rows($db,'SELECT s.id,s.unit_id,s.NO_INDUK,s.NO_induk_diknas,s.NAMA,s.is_active,s.KELAS,s.legacy_pending,
+        s.potongan_spp_nominal,s.POMG,m.jenis rombel_jenis FROM siswa s
+        LEFT JOIN master_kelas m ON m.id=s.master_kelas_id AND m.unit_id=s.unit_id'
+        .($studentId===null?'':' WHERE s.id=?').' ORDER BY s.id',$studentId===null?[]:[$studentId]);
+    if (!$students) return [];
+    $scopedNis = $studentId===null ? [] : [(string)$students[0]['NO_INDUK']];
     $periods=spp_academic_periods($year);$months=array_column($periods,'bulan');
     $periodKeys=array_map(static fn($p)=>$p['tahun'].'-'.$p['bulan'],$periods);$coverage=[];
     foreach(['spp','komite'] as $kind){$snapshot=lful_monthly_coverage_snapshot($db,array_map('strval',array_column($students,'NO_INDUK')),$kind,$periodKeys);$coverage[$kind]=$snapshot['coverage'];$readEvidence[$kind]=$snapshot;}
-    $plans=[];foreach(hp_rows($db,'SELECT r.*,y.label,s.NO_INDUK,p.master_kelas_id,p.kelas_rombel_snapshot FROM psb_spp_plans r JOIN tahun_ajaran y ON y.id=r.tahun_ajaran_id AND y.unit_id=r.unit_id JOIN siswa s ON s.id=r.student_id AND s.unit_id=r.unit_id LEFT JOIN siswa_tahun_ajaran p ON p.id=r.penempatan_id AND p.unit_id=r.unit_id WHERE y.label=?',[$year]) as $plan)$plans[(int)$plan['student_id']]=$plan;
-    foreach(hp_rows($db,"SELECT p.*,y.label FROM siswa_tahun_ajaran p JOIN tahun_ajaran y ON y.id=p.tahun_ajaran_id AND y.unit_id=p.unit_id WHERE y.label IN (?,?) AND p.status<>'dibatalkan'",[$year,$current]) as $p)$placements[$p['unit_id'].'|'.$p['no_induk']][$p['label']]=$p;
-    if(spa_ready($db))foreach(hp_rows($db,'SELECT t.*,y.label,a.kelas origin_grade FROM tagihan_spp t JOIN tahun_ajaran y ON y.id=t.tahun_ajaran_id AND y.unit_id=t.unit_id JOIN siswa_tahun_ajaran a ON a.id=t.penempatan_asal_id AND a.unit_id=t.unit_id WHERE y.label=?',[$year]) as $b)$pending[$b['unit_id'].'|'.$b['no_induk']]=$b;
-    foreach(['spp','komite'] as $kind)foreach(hp_rows($db,"SELECT t.no_induk,t.unit_id,t.bulan,t.tahun,t.status FROM tagihan_$kind t JOIN tahun_ajaran y ON y.id=t.tahun_ajaran_id AND y.unit_id=t.unit_id WHERE y.label=?",[$year]) as $b)$counts[$b['unit_id'].'|'.$b['no_induk']][$kind][$b['tahun'].'-'.$b['bulan']]=$b['status'];
+    $plans=[];foreach(hp_rows($db,'SELECT r.*,y.label,s.NO_INDUK,p.master_kelas_id,p.kelas_rombel_snapshot FROM psb_spp_plans r JOIN tahun_ajaran y ON y.id=r.tahun_ajaran_id AND y.unit_id=r.unit_id JOIN siswa s ON s.id=r.student_id AND s.unit_id=r.unit_id LEFT JOIN siswa_tahun_ajaran p ON p.id=r.penempatan_id AND p.unit_id=r.unit_id WHERE y.label=?'.($scopedNis?' AND s.NO_INDUK=?':''),[$year,...$scopedNis]) as $plan)$plans[(int)$plan['student_id']]=$plan;
+    foreach(hp_rows($db,"SELECT p.*,y.label FROM siswa_tahun_ajaran p JOIN tahun_ajaran y ON y.id=p.tahun_ajaran_id AND y.unit_id=p.unit_id WHERE y.label IN (?,?) AND p.status<>'dibatalkan'".($scopedNis?' AND p.no_induk=?':''),[$year,$current,...$scopedNis]) as $p)$placements[$p['unit_id'].'|'.$p['no_induk']][$p['label']]=$p;
+    $billScope=$scopedNis?' AND t.no_induk=?':'';
+    if(spa_ready($db))foreach(hp_rows($db,'SELECT t.no_induk,t.unit_id,t.penempatan_asal_id,t.tahun_ajaran_id,t.tingkat_snapshot FROM tagihan_spp t JOIN tahun_ajaran y ON y.id=t.tahun_ajaran_id AND y.unit_id=t.unit_id JOIN siswa_tahun_ajaran a ON a.id=t.penempatan_asal_id AND a.unit_id=t.unit_id WHERE y.label=?'.$billScope,[$year,...$scopedNis]) as $b)$pending[$b['unit_id'].'|'.$b['no_induk']]=$b;
+    foreach(['spp','komite'] as $kind)foreach(hp_rows($db,"SELECT t.no_induk,t.unit_id,t.bulan,t.tahun,t.status FROM tagihan_$kind t JOIN tahun_ajaran y ON y.id=t.tahun_ajaran_id AND y.unit_id=t.unit_id WHERE y.label=?".$billScope,[$year,...$scopedNis]) as $b)$counts[$b['unit_id'].'|'.$b['no_induk']][$kind][$b['tahun'].'-'.$b['bulan']]=$b['status'];
     foreach($students as $s){
         $key=$s['unit_id'].'|'.$s['NO_INDUK'];$p=$placements[$key][$year]??null;$source=$placements[$key][$current]??null;$bill=$pending[$key]??null;
         $bounds=[1=>[1,6],2=>[7,9],3=>[10,12]][(int)$s['unit_id']]??[0,0];[$first,$last]=$bounds;
@@ -36,7 +42,7 @@ function spa_roster(mysqli $db,string $year,?array &$readEvidence=null): array {
         $startMonth=$row['komite_mulai_bulan']??null;
         $row['komite_mulai_bulan']=in_array($startMonth,$months,true)?$startMonth:$months[0];
         if($bill)$row['penempatan_asal_id']=$bill['penempatan_asal_id'];
-        $row=array_merge(['student_id'=>$s['id'],'unit_id'=>$s['unit_id'],'no_induk'=>$s['NO_INDUK'],'NAMA'=>$s['NAMA'],'NO_induk_diknas'=>$s['NO_induk_diknas'],'is_active'=>$s['is_active'],'potongan_spp_nominal'=>$s['potongan_spp_nominal'],'komite_rate'=>$s['POMG'],'issue_reason'=>null],$row);
+        $row=array_merge(['student_id'=>$s['id'],'unit_id'=>$s['unit_id'],'no_induk'=>$s['NO_INDUK'],'NAMA'=>$s['NAMA'],'NO_induk_diknas'=>$s['NO_induk_diknas'],'is_active'=>$s['is_active'],'legacy_pending'=>$s['legacy_pending'],'potongan_spp_nominal'=>$s['potongan_spp_nominal'],'komite_rate'=>$s['POMG'],'issue_reason'=>null],$row);
         $row['bill_count']=count($counts[$key]['spp']??[]);$row['open_count']=count(array_filter($counts[$key]['spp']??[],static fn($v)=>$v==='open'));
         foreach(['covered_psb'=>'covered','waived'=>'waived','cancelled'=>'cancelled'] as $status=>$label)$row[$label.'_count']=count(array_filter($counts[$key]['spp']??[],static fn($v)=>$v===$status));
         $complete=true;$start=false;
@@ -80,7 +86,11 @@ function spa_complete_year(mysqli $db,int $masterId,?array $selected=null): arra
     $master=spp_master_state($db,$masterId,true);if($master['status']==='closed')throw new DomainException('Tahun SPP ditutup.');
     if($master['label']!==du_next_year())throw new DomainException('Penerbitan proyeksi hanya untuk tepat tahun ajaran berikutnya.');
     $rates=spp_master_rates($db,$masterId,true);$roster=spa_roster($db,$master['label']);$out=['students'=>0,'created'=>0,'komite_created'=>0,'existing'=>0];$errors=[];
-    if($selected!==null){$wanted=array_fill_keys($selected,true);$roster=array_filter($roster,static fn($r)=>isset($wanted[$r['no_induk']]));if(count($roster)!==count($wanted))throw new DomainException('Pilihan siswa tidak sesuai daftar tujuan. Muat ulang Master SPP.');}
+    if($selected!==null){
+        $wanted=array_fill_keys($selected,true);
+        $roster=array_filter($roster,static fn($r)=>isset($wanted[$r['no_induk']]) && (int)$r['is_active']===1 && !(int)$r['legacy_pending']);
+        if(!$wanted || count($roster)!==count($wanted))throw new DomainException('Pilihan siswa tidak sesuai daftar tujuan. Muat ulang Master SPP.');
+    }
     foreach($roster as $row)if((int)$row['is_active']===1&&!empty($row['issue_reason']))$errors[]=$row['no_induk'].': '.$row['issue_reason'];
     if($errors)throw new DomainException('Penerbitan dibatalkan. '.implode(' ',$errors));
     foreach($roster as $row){

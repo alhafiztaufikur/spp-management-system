@@ -53,6 +53,13 @@ try{
         menu_check($totals===$all['total'],'Categories overlap or omit records');
         $empty=authorization_combined_page($koneksi,$history,'tabungan_masuk','all','',1,$statuses,'pembayaran');
         menu_check($empty['total']===0&&$empty['page']===1,'Incompatible source/category');
+        // Applying a change filter must retain the bindings for the source, menu and text search.
+        foreach(['pembayaran'=>'pembayaran','tabungan_masuk'=>'tabungan','tabungan_keluar'=>'tabungan'] as $source=>$menu){
+            $filter=authorization_combined_page($koneksi,$history,$source,['edit','hapus'],'',1,$statuses,$menu);
+            foreach($filter['rows'] as $row)menu_check($row['source']===$source&&$row['menu']===$menu,'Combined source and change filters');
+            $search=authorization_combined_page($koneksi,$history,$source,'edit','AUTH-NO-MATCH-QA',99,$statuses,$menu);
+            menu_check($search['total']===0&&$search['page']===1,'Combined filters with empty search result');
+        }
     }
 }finally{$koneksi->rollback();}
 echo "PASS $checks read-only category checks.\n";

@@ -40,5 +40,8 @@ function lop_payment_select(mysqli $db,array $columns): string {
 }
 function lop_payment_model(mysqli $db,int $id): array {
     $p=lop_read_one($db,"SELECT p.*,o.student_id,o.name NAMA,o.source_identity NO_INDUK,s.NO_induk_diknas,b.cutoff,b.source_id,b.completed_at imported_at,src.backup_hash FROM legacy_op_payments p JOIN legacy_op_owners o ON o.id=p.owner_id AND o.unit_id=p.unit_id LEFT JOIN siswa s ON s.id=o.student_id AND s.unit_id=o.unit_id JOIN legacy_full_batches b ON b.id=p.batch_id AND b.unit_id=p.unit_id JOIN legacy_finance_sources src ON src.id=b.source_id AND src.unit_id=b.unit_id WHERE p.id=? AND b.state='completed'",[$id]);if(!$p)throw new OutOfBoundsException('Transaksi migrasi tidak ditemukan pada unit ini.');
-    require_once __DIR__.'/payment_time.php';require_once __DIR__.'/legacy_fee_trace_read.php';$p+=payment_time_record($db,$p);$p['items']=json_decode($p['items'],true,64,JSON_THROW_ON_ERROR);$p['operational']=true;$p=lfet_hydrate_receipts($db,[$p])[0];return ['legacy'=>$p];
+    require_once __DIR__.'/payment_time.php';require_once __DIR__.'/legacy_fee_trace_read.php';
+    $receipt=array_replace($p,['id'=>-1000000000-$id]);
+    $p+=payment_time_records($db,[$receipt])[$p['unit_id'].'|'.$p['source_id'].'|'.$p['row_key']];
+    $p['items']=json_decode($p['items'],true,64,JSON_THROW_ON_ERROR);$p['operational']=true;$p=lfet_hydrate_receipts($db,[$p])[0];return ['legacy'=>$p];
 }

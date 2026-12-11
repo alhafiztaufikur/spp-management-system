@@ -23,7 +23,8 @@ function savings_enrich_rows(mysqli $db, array $rows): array {
     if (!$rows) return [];
     $ids=[];$actors=[];
     foreach ($rows as $row) {
-        $ids[(int)$row['unit_id'].'|'.$row['jenis']][]=(int)$row['id'];if(($row['origin']??'')==='new'&&ctype_digit((string)($row['operator_key']??'')))$actors[]=(int)$row['operator_key'];
+        if((int)$row['id']>0)$ids[(int)$row['unit_id'].'|'.$row['jenis']][]=(int)$row['id'];
+        if(($row['origin']??'')==='new'&&ctype_digit((string)($row['operator_key']??'')))$actors[]=(int)$row['operator_key'];
         if (preg_match('/^[1-9][0-9]*$/D',(string)$row['user_id'])) $actors[]=(int)$row['user_id'];
     }
     $evidence=[];
@@ -39,7 +40,8 @@ function savings_enrich_rows(mysqli $db, array $rows): array {
     $accounts=[];$actors=array_unique(array_filter($actors));
     if ($actors) foreach ($db->query('SELECT id,nama,username,role FROM admin WHERE id IN ('.implode(',',$actors).')')->fetch_all(MYSQLI_ASSOC) as $account) $accounts[(int)$account['id']]=$account;
     $historical=[];
-    if($actors&&function_exists('savings_authorization_ready')&&savings_authorization_ready($db))foreach($db->query("SELECT actor_id,actor_name nama,actor_username username,actor_role role FROM tabungan_aktivitas WHERE action IN ('created','baseline') AND actor_id IN (".implode(',',$actors).") ORDER BY occurred_at,id")->fetch_all(MYSQLI_ASSOC) as $a)$historical[(int)$a['actor_id']]??=$a;
+    $missingActors=array_diff($actors,array_keys($accounts));
+    if($missingActors&&function_exists('savings_authorization_ready')&&savings_authorization_ready($db))foreach($db->query("SELECT actor_id,actor_name nama,actor_username username,actor_role role FROM tabungan_aktivitas WHERE action IN ('created','baseline') AND actor_id IN (".implode(',',$missingActors).") ORDER BY occurred_at,id")->fetch_all(MYSQLI_ASSOC) as $a)$historical[(int)$a['actor_id']]??=$a;
     $roles=['super_admin'=>'Super Admin','admin'=>'Admin','kasir'=>'Kasir','bendahara'=>'Bendahara'];
     foreach ($rows as &$row) {
         $row['time_precision']=journal_time_precision($db,(int)$row['id'],(string)($row['origin']??((int)$row['id']<0?'legacy':'native')),$row['TANGGAL']??null);

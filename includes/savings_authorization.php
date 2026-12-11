@@ -2,7 +2,10 @@
 require_once __DIR__.'/savings_workspace.php';
 
 function savings_authorization_ready(mysqli $db): bool {
-    return (int)$db->query("SELECT COUNT(*) FROM information_schema.VIEWS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('tabungan_otorisasi','tabungan_aktivitas')")->fetch_row()[0]===2
+    static $ready=[];
+    $key=$db->thread_id;
+    if(PHP_SAPI!=='cli'&&isset($ready[$key]))return $ready[$key];
+    return $ready[$key]=(int)$db->query("SELECT COUNT(*) FROM information_schema.VIEWS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('tabungan_otorisasi','tabungan_aktivitas')")->fetch_row()[0]===2
         && (int)$db->query("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() AND TRIGGER_NAME IN ('tabungan_otorisasi_data_bi','tabungan_otorisasi_data_bu','tabungan_otorisasi_data_bd','tabungan_aktivitas_data_bi','tabungan_aktivitas_data_bu','tabungan_aktivitas_data_bd')")->fetch_row()[0]===6;
 }
 function savings_actor(mysqli $db,int $id,bool $super=false):array {
@@ -20,23 +23,79 @@ function savings_reason(string $reason,int $max=500,int $min=0):string {
     if($length>$max)throw new RuntimeException('Alasan maksimal '.$max.' karakter.');
     return $reason;
 }
-function savings_locked_ledger(mysqli $db,string $nis):array {
+function savings_student_journal(mysqli $db,string $nis,int $unit,bool $lock=false,bool $details=false):array {
+    $columns=$details?'id,unit_id,NO_INDUK,TANGGAL,MASUK,KELUAR,user_id,keterangan':'id,TANGGAL,MASUK,KELUAR';
+    if(!$lock)return lf_rows($db,"SELECT $columns,'masuk' jenis FROM transaksi_m WHERE unit_id=? AND NO_INDUK=?
+        UNION ALL SELECT $columns,'keluar' jenis FROM transaksi_k WHERE unit_id=? AND NO_INDUK=?",[$unit,$nis,$unit,$nis]);
+    $rows=[];
+    foreach(['masuk'=>'transaksi_m','keluar'=>'transaksi_k'] as $kind=>$table){
+        $sql="SELECT $columns FROM $table WHERE unit_id=? AND NO_INDUK=? FOR UPDATE";
+        foreach(lf_rows($db,$sql,[$unit,$nis]) as $row)$rows[]=$row+['jenis'=>$kind];
+    }
+    return $rows;
+}
+function savings_student_opening(mysqli $db,int $studentId,int $unit):int {
+    $opening=lop_opening($db,$studentId,$unit);
+    if(!$opening&&legacy_finance_ready($db))$opening=lf_one($db,
+        'SELECT amount FROM legacy_savings_openings WHERE student_id=? AND unit_id=? AND cancelled_at IS NULL',[$studentId,$unit]);
+    return $opening?lf_cents($opening['amount']):0;
+}
+function savings_locked_ledger(mysqli $db,string $nis,bool $details=true):array {
     require_once __DIR__.'/legacy_full_read.php';lop_bank_assert_ready($db,$nis);
     $s=$db->prepare('SELECT id,unit_id,NO_INDUK,NAMA,NO_induk_diknas,KELAS FROM siswa WHERE NO_INDUK=? FOR UPDATE');$s->bind_param('s',$nis);$s->execute();$student=$s->get_result()->fetch_assoc();$s->close();if(!$student)throw new RuntimeException('Siswa tidak ditemukan dalam unit ini.');
-    $s=$db->prepare('SELECT SALDO FROM tabungan WHERE NO_INDUK=? FOR UPDATE');$s->bind_param('s',$nis);$s->execute();$stored=$s->get_result()->fetch_assoc();$s->close();
-    $rows=[];foreach(['masuk'=>'transaksi_m','keluar'=>'transaksi_k'] as $kind=>$table){
-        $s=$db->prepare("SELECT id,unit_id,NO_INDUK,TANGGAL,MASUK,KELUAR,user_id,keterangan FROM $table WHERE NO_INDUK=? ORDER BY TANGGAL,id FOR UPDATE");$s->bind_param('s',$nis);$s->execute();foreach($s->get_result()->fetch_all(MYSQLI_ASSOC) as $row){$row['jenis']=$kind;$rows[]=$row;}$s->close();
-    }
-    $opening=lop_opening($db,(int)$student['id'],(int)$student['unit_id']);
-    if(!$opening&&legacy_finance_ready($db))$opening=lf_one($db,'SELECT amount,effective_date FROM legacy_savings_openings WHERE student_id=? AND unit_id=? AND cancelled_at IS NULL',[$student['id'],$student['unit_id']]);
-    $openingCents=$opening?lf_cents($opening['amount']):0;
-    $sum=$openingCents+array_sum(array_map(static fn($r)=>(int)round($r['MASUK']*100)-(int)round($r['KELUAR']*100),$rows));
+    $unit=(int)$student['unit_id'];
+    $s=$db->prepare('SELECT SALDO FROM tabungan WHERE unit_id=? AND NO_INDUK=? FOR UPDATE');$s->bind_param('is',$unit,$nis);$s->execute();$stored=$s->get_result()->fetch_assoc();$s->close();
+    $rows=savings_student_journal($db,$nis,$unit,true,$details);
+    $openingCents=savings_student_opening($db,(int)$student['id'],$unit);
+    $sum=$openingCents;
+    foreach($rows as $row)$sum+=savings_student_delta($row);
     if($sum!==(int)round((float)($stored['SALDO']??0)*100))throw new RuntimeException('Saldo tersimpan tidak sesuai jurnal. Koreksi dibatalkan; lakukan rekonsiliasi terlebih dahulu.');
     return ['student'=>$student,'rows'=>$rows,'balance'=>$sum,'opening'=>$openingCents];
 }
+function savings_student_delta(array $row):int {
+    return (int)round($row['MASUK']*100)-(int)round($row['KELUAR']*100);
+}
+function savings_order_student_journal(array &$rows):void {
+    usort($rows,static fn($a,$b)=>strcmp((string)$a['TANGGAL'],(string)$b['TANGGAL'])?: (($a['jenis']==='masuk'?0:1)<=>($b['jenis']==='masuk'?0:1))?:($a['id']<=>$b['id']));
+}
 function savings_ledger_balance(array $rows,bool $check=true,int $opening=0):int {
-    usort($rows,static fn($a,$b)=>strcmp($a['TANGGAL'],$b['TANGGAL'])?: (($a['jenis']==='masuk'?0:1)<=>($b['jenis']==='masuk'?0:1))?:($a['id']<=>$b['id']));
-    $saldo=$opening;foreach($rows as $r){$saldo+=(int)round($r['MASUK']*100)-(int)round($r['KELUAR']*100);if($check&&$saldo<0)throw new RuntimeException('Perubahan membuat saldo berjalan negatif. Periksa tanggal, nominal, dan penarikan setelah transaksi ini.');}return $saldo;
+    savings_order_student_journal($rows);
+    $saldo=$opening;foreach($rows as $r){$saldo+=savings_student_delta($r);if($check&&$saldo<0)throw new RuntimeException('Perubahan membuat saldo berjalan negatif. Periksa tanggal, nominal, dan penarikan setelah transaksi ini.');}return $saldo;
+}
+/** Later scheduled debits also spend balance that cannot be withdrawn earlier. */
+function savings_withdrawal_limit(iterable $movements,int $opening,int $stored,string $timestamp):int {
+    $balance=$opening;
+    $limit=null;
+    foreach($movements as [$date,$delta]){
+        if($date!==null&&$date>$timestamp)$limit??=$balance;
+        $balance+=$delta;
+        if($balance<0)throw new DomainException('Saldo berjalan negatif. Periksa jurnal rekening ini sebelum menarik tabungan.');
+        if($limit!==null)$limit=min($limit,$balance);
+    }
+    if($balance!==$stored)throw new DomainException('Saldo tersimpan tidak sesuai jurnal. Periksa rekening sebelum menarik tabungan.');
+    return $limit??$balance;
+}
+function savings_student_withdrawal_limit(array $rows,int $opening,int $stored,string $timestamp):int {
+    savings_order_student_journal($rows);
+    $movements=(static function () use ($rows):Generator {
+        foreach($rows as $row)yield [$row['TANGGAL'],savings_student_delta($row)];
+    })();
+    return savings_withdrawal_limit($movements,$opening,$stored,$timestamp);
+}
+function savings_account_withdrawal_limit(mysqli $db,array $target,int $stored,string $timestamp):int {
+    require_once __DIR__.'/legacy_operational_corrections.php';
+    $timeline=lop_journal_timeline($db,['id'=>$target['owner_id'],'unit_id'=>$target['unit_id'],'student_id'=>null]);
+    $movements=(static function () use ($timeline):Generator {
+        foreach($timeline['rows'] as $row)if(!$row['cancelled'])
+            yield [$row['source_date'],lf_cents($row['incoming'])-lf_cents($row['outgoing'])];
+    })();
+    return savings_withdrawal_limit($movements,0,$stored,$timestamp);
+}
+function savings_store_balance(mysqli $db,string $nis,int $balance):void {
+    $amount=lf_money($balance);
+    if((int)round((float)$amount*100)!==$balance)throw new DomainException('Saldo melampaui batas presisi yang dapat disimpan.');
+    lf_query($db,'INSERT INTO tabungan (NO_INDUK,SALDO) VALUES (?,?)
+        ON DUPLICATE KEY UPDATE SALDO=?',[$nis,$amount,$amount]);
 }
 function savings_snapshot(array $row,array $student):array {
     // A snapshot covers the target only: new deposits do not stale unrelated proposals.
@@ -62,7 +121,7 @@ function savings_ensure_baseline(mysqli $db,array $row,array $snapshot):void {
     savings_event($db,$row,'baseline',(int)$enriched['owner_id'],null,$snapshot,'baseline:'.$row['jenis'].':'.$id,null,'Snapshot data sebelum koreksi; waktu input asli tidak direkonstruksi.',true);
 }
 /** Match savings entry precision so editing a fractional deposit never drops its cents. */
-function savings_nominal_value($raw): int|float {
+function savings_nominal_value($raw, int|float|null $original=null): int|float {
     // Existing approval payloads are JSON numbers, while HTML forms send text.
     if(is_float($raw)){
         if(!is_finite($raw)||abs($raw*100-round($raw*100))>0.00001)throw new RuntimeException('Nominal maksimal dua desimal.');
@@ -71,15 +130,17 @@ function savings_nominal_value($raw): int|float {
     if(!is_string($raw)&&!is_int($raw))throw new RuntimeException('Nominal harus berupa rupiah positif, maksimal 12 digit.');
     require_once __DIR__.'/savings_owners.php';
     $canonical=so_amount((string)$raw);$cents=lf_cents($canonical);
-    if(strlen(explode('.',$canonical)[0])>12)throw new RuntimeException('Nominal harus berupa rupiah positif, maksimal 12 digit.');
+    if(strlen(explode('.',$canonical)[0])>12&&($original===null||$cents!==(int)round($original*100)))
+        throw new RuntimeException('Nominal perubahan harus berupa rupiah positif, maksimal 12 digit.');
     return $cents%100===0?intdiv($cents,100):$cents/100;
 }
-function savings_edit_payload(array $source,string $action):array {
+function savings_edit_payload(array $source,string $action,?array $original=null):array {
     if($action==='hapus')return [];
-    $raw=savings_nominal_value($source['nominal']??null);
+    $raw=savings_nominal_value($source['nominal']??null,$original===null?null:(float)$original['nominal']);
     $date=$source['tanggal']??'';if(!is_string($date))throw new RuntimeException('Tanggal tidak valid.');$date=str_replace('T',' ',$date);if(strlen($date)===16)$date.=':00';
     $d=DateTimeImmutable::createFromFormat('!Y-m-d H:i:s',$date,new DateTimeZone('Asia/Jakarta'));if(!$d||$d->format('Y-m-d H:i:s')!==$date)throw new RuntimeException('Tanggal/waktu WIB tidak valid.');
-    if($d>new DateTimeImmutable('now',new DateTimeZone('Asia/Jakarta')))throw new RuntimeException('Tanggal transaksi tidak boleh di masa depan.');
+    if($date!==($original['tanggal']??null)&&$d>new DateTimeImmutable('now',new DateTimeZone('Asia/Jakarta')))
+        throw new RuntimeException('Tanggal koreksi tidak boleh di masa depan. Tanggal transaksi yang tercatat dapat dipertahankan.');
     $payload=['nominal'=>$raw,'tanggal'=>$date];
     if(array_key_exists('keterangan',$source)){
         $note=$source['keterangan']??'';
@@ -107,7 +168,6 @@ function savings_correct_account(mysqli $db,string $action,string $kind,int $id,
     require_once __DIR__.'/legacy_operational_bank.php';
     $unit=unit_active_id();$journalId=-1000000000-$id;
     $operation=$action==='direct_hapus'?'hapus':'edit';
-    $payload=savings_edit_payload($source,$operation);
     $reason=savings_reason($source['reason']??'');
     $db->query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
     $db->begin_transaction();
@@ -122,14 +182,15 @@ function savings_correct_account(mysqli $db,string $action,string $kind,int $id,
         $hash=savings_account_edit_token(['unit_id'=>$unit,'journal_id'=>$journalId,'journal_version'=>$record['version'],'jenis'=>$kind]);
         if(!isset($source['expected_hash'])||!is_string($source['expected_hash'])||!hash_equals($hash,$source['expected_hash']))
             throw new DomainException('Transaksi berubah sejak formulir dibuka. Muat ulang sebelum mengirim koreksi.');
+        $payload=savings_edit_payload($source,$operation,['tanggal'=>$record['source_date'],
+            'nominal'=>$record[$kind==='masuk'?'incoming':'outgoing']]);
         $input=['reason'=>$reason,'cancelled'=>$operation==='hapus','preview_expires'=>time()+300,'confirmation'=>'SIMPAN KOREKSI'];
         if($operation==='edit'){
             $input['date']=$payload['tanggal'];
             if(array_key_exists('keterangan',$payload))$input['note']=$payload['keterangan'];
             $input[$kind==='masuk'?'incoming':'outgoing']=number_format($payload['nominal'],2,'.','');
         }
-        $plan=lop_correction_preview($db,$actor,$unit,'journal',$journalId,(int)$record['version'],$input,true);
-        lop_correction_apply($db,$actor,$unit,'journal',$journalId,(int)$record['version'],$input,$plan['digest'],bin2hex(random_bytes(32)),false,true);
+        lop_correction_apply($db,$actor,$unit,'journal',$journalId,(int)$record['version'],$input,null,bin2hex(random_bytes(32)),false,true);
         $db->commit();
         return $id;
     }catch(Throwable $e){$db->rollback();throw $e;}
@@ -175,13 +236,16 @@ function savings_correct(mysqli $db,string $action,string $kind,int $id,array $s
             if(!hash_equals($r['snapshot_hash'],$snapshot['hash']))throw new RuntimeException('Transaksi berubah sejak pengajuan. Batalkan atau tolak, lalu ajukan kembali.');
             $payload=json_decode($r['proposed_payload'],true,512,JSON_THROW_ON_ERROR);$operation=$r['action'];$payload=savings_edit_payload($payload,$operation);$reason=trim((string)($source['reason']??''));if(mb_strlen($reason)>1000)throw new RuntimeException('Catatan maksimal 1000 karakter.');
         }else{
-            $operation=$action==='direct_hapus'?'hapus':'edit';$payload=savings_edit_payload($source,$operation);$reason=savings_reason((string)($source['reason']??''));
+            $operation=$action==='direct_hapus'?'hapus':'edit';
+            $payload=savings_edit_payload($source,$operation,['tanggal'=>$row['TANGGAL'],
+                'nominal'=>$row[$kind==='masuk'?'MASUK':'KELUAR']]);
+            $reason=savings_reason((string)($source['reason']??''));
         }
         $afterRow=$row;if($operation==='edit'){$afterRow['TANGGAL']=$payload['tanggal'];$afterRow['keterangan']=$payload['keterangan']??$row['keterangan'];$afterRow[$kind==='masuk'?'MASUK':'KELUAR']=$payload['nominal'];}
         $changed=[];foreach($ledger['rows'] as $entry){if($entry['jenis']===$kind&&(int)$entry['id']===$id){if($operation==='edit')$changed[]=$afterRow;}else $changed[]=$entry;}
         $balance=savings_ledger_balance($changed,true,$ledger['opening']);$table=$kind==='masuk'?'transaksi_m':'transaksi_k';
         if($operation==='hapus'){$s=$db->prepare("DELETE FROM $table WHERE id=?");$s->bind_param('i',$id);}else{$column=$kind==='masuk'?'MASUK':'KELUAR';$s=$db->prepare("UPDATE $table SET $column=?,TANGGAL=?,keterangan=? WHERE id=?");$s->bind_param('dssi',$payload['nominal'],$payload['tanggal'],$afterRow['keterangan'],$id);}$s->execute();$s->close();
-        $newBalance=$balance/100;$s=$db->prepare('UPDATE tabungan SET SALDO=? WHERE NO_INDUK=?');$s->bind_param('ds',$newBalance,$row['NO_INDUK']);$s->execute();$s->close();
+        savings_store_balance($db,$row['NO_INDUK'],$balance);
         if($direct&&$pending)savings_close_request($db,$row,(int)$pending,$actor,$snapshot['data'],'Pengajuan digantikan oleh koreksi langsung pada transaksi ini.');
         if($r){$s=$db->prepare("UPDATE tabungan_otorisasi SET status='approved',decided_by=?,decision_note=?,decided_at=NOW(),applied_at=NOW() WHERE id=?");$s->bind_param('isi',$actor,$reason,$requestId);$s->execute();$s->close();savings_event($db,$row,'approved',$actor,$snapshot['data'],null,'approved:'.$requestId,$requestId,$reason);}
         $after=$operation==='edit'?savings_snapshot($afterRow,$ledger['student'])['data']:['deleted'=>true];$before=$snapshot['data'];$before['balance']=$ledger['balance'];$after['balance']=$balance;

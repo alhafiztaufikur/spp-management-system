@@ -76,8 +76,9 @@ try {
         student_nis_assert(preg_match('/id="nis-baru"[^>]*\breadonly\b/', $page) === 1,
             'Form edit masih menawarkan perubahan langsung nomor induk.');
     }
+    $studentVersion = $expectUnsafe ? '' : spp_test_student_edit_version($page);
     [$status] = student_nis_http($base . '/siswa/daftar.php', [
-        'aksi' => 'update', 'id' => $studentId, 'csrf_token' => $match[1],
+        'aksi' => 'update', 'id' => $studentId, 'csrf_token' => $match[1], 'student_version' => $studentVersion,
         'no_induk' => $changedNis, 'nama' => $name, 'master_kelas_id' => $classId,
     ], $sessionId);
     student_nis_assert($status === 302, 'Permintaan edit tidak selesai dengan redirect.');
@@ -102,7 +103,7 @@ try {
         student_nis_assert($status === 200 && str_contains($feedback, 'Nomor induk tidak dapat diubah'),
             'Alasan penolakan NIS tidak tampak kepada operator.');
         [$status] = student_nis_http($base . '/siswa/daftar.php', [
-            'aksi' => 'update', 'id' => $studentId, 'csrf_token' => $match[1],
+            'aksi' => 'update', 'id' => $studentId, 'csrf_token' => $match[1], 'student_version' => $studentVersion,
             'no_induk' => $originalNis, 'nama' => 'UJI NIS RIWAYAT DIPERBARUI',
             'master_kelas_id' => $classId,
         ], $sessionId);

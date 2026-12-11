@@ -72,8 +72,22 @@ function legacy_class_repair(mysqli $db,int $actor,bool $apply=false): array {
 }
 
 /** One membership per student, plus non-student owners with their original internal IDs. */
-function special_class_members_sql(mysqli $db): string {
-    $native="SELECT s.id, s.unit_id, s.NAMA name,s.NO_INDUK identity,'student' owner_type,s.is_active,s.master_kelas_id class_id,NULL batch_id,NULL owner_id FROM siswa s";
+function special_class_members_sql(mysqli $db, array $classIds = []): string {
+    $ids = implode(',', array_map('intval', $classIds));
+    $native = "SELECT s.id, s.unit_id, s.NAMA name,s.NO_INDUK identity,'student' owner_type,s.is_active,
+        s.master_kelas_id class_id,NULL batch_id,NULL owner_id FROM siswa s";
+    if ($ids !== '') $native .= " WHERE s.master_kelas_id IN ($ids)";
     if(!lop_ready($db))return $native;
-    return $native." UNION ALL SELECT o.id,o.unit_id,o.name,o.source_identity,'account',IF(o.state='ready',1,0),g.master_kelas_id,o.batch_id,o.id FROM legacy_op_owners o JOIN legacy_op_groups g ON g.id=o.group_id AND g.unit_id=o.unit_id JOIN legacy_full_batches b ON b.id=o.batch_id AND b.unit_id=o.unit_id WHERE o.student_id IS NULL AND b.state='completed' AND g.master_kelas_id IS NOT NULL UNION ALL SELECT s.id,s.unit_id,s.NAMA,s.NO_INDUK,'student',s.is_active,g.master_kelas_id,NULL,NULL FROM siswa s JOIN legacy_op_owners o ON o.student_id=s.id AND o.unit_id=s.unit_id JOIN legacy_op_groups g ON g.id=o.group_id AND g.unit_id=o.unit_id JOIN legacy_full_batches b ON b.id=o.batch_id AND b.unit_id=o.unit_id WHERE b.state='completed' AND g.master_kelas_id IS NOT NULL AND s.master_kelas_id IS NULL";
+    $legacyClass = $ids !== '' ? "g.master_kelas_id IN ($ids)" : 'g.master_kelas_id IS NOT NULL';
+    return $native." UNION ALL
+        SELECT o.id,o.unit_id,o.name,o.source_identity,'account',IF(o.state='ready',1,0),g.master_kelas_id,o.batch_id,o.id
+        FROM legacy_op_owners o JOIN legacy_op_groups g ON g.id=o.group_id AND g.unit_id=o.unit_id
+        JOIN legacy_full_batches b ON b.id=o.batch_id AND b.unit_id=o.unit_id
+        WHERE o.student_id IS NULL AND b.state='completed' AND $legacyClass
+        UNION ALL
+        SELECT s.id,s.unit_id,s.NAMA,s.NO_INDUK,'student',s.is_active,g.master_kelas_id,NULL,NULL
+        FROM siswa s JOIN legacy_op_owners o ON o.student_id=s.id AND o.unit_id=s.unit_id
+        JOIN legacy_op_groups g ON g.id=o.group_id AND g.unit_id=o.unit_id
+        JOIN legacy_full_batches b ON b.id=o.batch_id AND b.unit_id=o.unit_id
+        WHERE b.state='completed' AND $legacyClass AND s.master_kelas_id IS NULL";
 }

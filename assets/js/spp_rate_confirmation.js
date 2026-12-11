@@ -6,7 +6,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const accepted=new WeakMap();let pending=false;
   document.getElementById('spp-warning-secondary').addEventListener('click',()=>{pending=false;});
   document.addEventListener('keydown',event=>{if(event.key==='Escape')pending=false;});
-  const number=v=>Number(String(v).replace(/\./g,'')),money=v=>'Rp '+Number(v).toLocaleString('id-ID');
+  const number=v=>Number(String(v).replace(/\./g,'').replace(',','.')),money=v=>'Rp '+Number(v).toLocaleString('id-ID',{maximumFractionDigits:2});
   function refresh(){
     if(rate.dataset.status!=='published')return;
     const editing=rate.dataset.editing==='true',dirty=inputs.some(input=>number(input.value)!==Number(input.dataset.original));
@@ -41,7 +41,10 @@ document.addEventListener('DOMContentLoaded', () => {
     else{
       Object.entries(data.rates).forEach(([level,value])=>lines.push('Kelas '+level+': '+money(value)));
       const selected=[...form.querySelectorAll('[name="selected_students[]"]:checked')];lines.push(selected.length+' siswa dipilih');
-      const months=new Set(selected.map(input=>input.closest('.spp-publish-row').querySelector('[name^="start_month["]')?.selectedOptions[0]?.textContent?.trim()).filter(Boolean));
+      const months=new Set(selected.map(input=>{
+        const row=input.closest('.spp-publish-row');
+        return (row.querySelector('[name^="start_month["]')?.selectedOptions[0]||row.querySelector('[data-start-month]'))?.textContent.trim();
+      }).filter(Boolean));
       if(months.size)lines.push('Mulai tagihan: '+[...months].join(', '));
     }
     pending=true;

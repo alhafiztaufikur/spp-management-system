@@ -34,6 +34,12 @@ const typed=value=>canonical(value).replace('.',',');
     assert.equal(await page.locator('#operation-feedback-dialog[open]').count(),0);
     const form=page.locator('[data-savings-entry]');
     const oldKey=await form.locator('[name=request_key]').inputValue();
+    if(unit===1&&type==='student'){
+     const amount=form.locator('[name=nominal]');
+     await amount.fill('1,23,4');await form.getByRole('button',{name:'Simpan Setoran',exact:true}).click();
+     assert.equal(await amount.inputValue(),'1,23,4');await page.locator('#savings-entry-dialog').waitFor({state:'visible'});
+     await page.locator('#savings-entry-dialog-close').click();assert.deepEqual(state()[unit][type],before);
+    }
     // Real deposit through the existing controller; all context survives PRG.
     await form.locator('[name=tanggal]').fill('2026-11-01');await form.locator('[name=nominal]').fill('496500,25');await form.locator('[name=keterangan]').fill('Uji setoran desktop.');
     const posted=await form.evaluate(e=>Object.fromEntries(new FormData(e)));posted.nominal='496500.25';
@@ -59,7 +65,10 @@ const typed=value=>canonical(value).replace('.',',');
     // Forged overdraft is rejected by the real server and keeps the typed draft/context.
     const fields=await form.evaluate(e=>Object.fromEntries(new FormData(e)));
     const rejected=await page.request.post(base+'/tabungan/proses.php',{form:{...fields,nominal:canonical(expected+1n)},maxRedirects:0});assert.equal(rejected.status(),302);
-    await page.goto(new URL(rejected.headers().location,base+'/tabungan/').href);await popup('error',type==='student'?new Intl.NumberFormat('id-ID',{minimumFractionDigits:2}).format(Number(expected)/100):null);assert.equal(await amount.getAttribute('aria-invalid'),'true');assert.deepEqual(state()[unit][type],after);
+    const resultUrl=new URL(rejected.headers().location,base+'/tabungan/');
+    const unrelated=new URL(entry('masuk'));unrelated.searchParams.set('entry_result',resultUrl.searchParams.get('entry_result'));
+    await page.goto(unrelated.href);assert.equal(await amount.inputValue(),'');
+    await page.goto(resultUrl.href);await popup('error',type==='student'?new Intl.NumberFormat('id-ID',{minimumFractionDigits:2}).format(Number(expected)/100):null);assert.equal(await amount.getAttribute('aria-invalid'),'true');assert.deepEqual(state()[unit][type],after);
     await amount.fill('100000,25');await form.locator('[name=tanggal]').fill('2026-11-02');await form.locator('[name=keterangan]').fill('Uji penarikan desktop.');
     await Promise.all([page.waitForNavigation(),form.getByRole('button',{name:'Simpan Penarikan',exact:true}).click()]);await popup('success',type==='student'?'Rp 100.000,25':null);
     assert.ok(new URL(page.url()).pathname.endsWith('/tabungan/keluar.php'));assert.equal(await amount.inputValue(),'');assert.equal(await form.locator('[name=tanggal]').inputValue(),'2026-11-02');

@@ -102,6 +102,7 @@ try {
     $page=student_psb_page($baseUrl,$cookies,'?edit='.(int)$student['id']);$csrf=student_psb_csrf($page['body']);
     $update=$base($psbNis,'UJI MASTER PSB',$regularClass,2000,900000,$csrf);
     $update['aksi']='update';$update['id']=(int)$student['id'];$update['asal_psb']=0;
+    $update['student_version']=spp_test_student_edit_version($page['body']);
     $response=student_psb_request($baseUrl . '/siswa/daftar.php',$update,$cookies);
     student_psb_assert($response['status']===302,'Penurunan PSB tidak ditolak.');
     $page=student_psb_page($baseUrl,$cookies,'?edit='.(int)$student['id']);

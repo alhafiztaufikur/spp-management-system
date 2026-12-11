@@ -52,5 +52,16 @@
 .du-receipt-amount>strong{color:var(--du-amount-color);font-size:16px}
 .du-mixed-total{font-size:12px!important;color:var(--text-secondary);margin:8px 0!important}
 .du-receipt-card .ph-detail-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
+@media screen and (min-width:1024px){
+  .unified-registration .ph-hero h1{font-size:var(--read-history-title);line-height:1.3}
+  .unified-registration .topbar-title h2{font-size:var(--read-panel);line-height:1.3}
+  .unified-registration :is(.breadcrumb,.clock-badge,.ph-filter-form .field-row,.main-content .btn){font-size:var(--read-label);line-height:1.5}
+  body.ui-time-polish.unified-registration .ph-filter-form :is(.field-input,.spp-select-trigger){font-size:var(--read-input)}
+  .unified-registration .ph-filter-form .spp-select-trigger{font-weight:500;line-height:1.5}
+  .unified-registration :is(.ph-panel-heading h3,.du-balance-card h4){font-size:var(--read-panel);line-height:1.4}
+  .unified-registration :is(.du-record-identity>strong,.du-record-money>strong,.du-detail-identity h3,.du-receipt-amount>strong){font-size:var(--read-table);line-height:1.5}
+  .unified-registration :is(.du-record-source,.du-state,.du-detail-identity p,.du-balance-card small,.du-balance-grid dt,.du-receipt-card time){font-size:var(--read-note);line-height:1.5}
+  .unified-registration .du-receipt-heading{font-size:var(--read-panel)!important;line-height:1.4}
+}
 @media(max-width:1450px){.du-combined-record{grid-template-columns:24px minmax(100px,1fr) minmax(120px,1fr);gap:12px}.du-record-period{grid-column:2;grid-row:2}.du-record-money{grid-column:3;grid-row:1/span 2}.du-balance-grid{grid-template-columns:minmax(0,1fr)}.du-balance-grid>div{display:flex;justify-content:space-between;align-items:baseline;gap:12px}.du-balance-grid dt{margin:0}.du-balance-grid dd{text-align:right}}
 @media(max-width:600px){.du-combined-record{padding:14px 12px;grid-template-columns:24px minmax(0,1fr)}.du-record-period{grid-column:2;grid-row:auto}.du-record-money{grid-column:2;grid-row:auto;align-items:flex-start;text-align:left}.du-record-identity>strong{font-size:14px}.du-detail-identity{flex-wrap:wrap}.du-detail-identity>.kelas-badge{max-width:100%}.du-balance-card>header{flex-wrap:wrap}.du-balance-grid{padding:16px}.du-receipt-card{padding:14px}.du-receipt-card .ph-detail-actions .btn{flex:1;text-align:center}}

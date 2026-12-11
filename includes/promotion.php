@@ -109,7 +109,7 @@ function promotion_write_audit(mysqli $db,array $actor,array $student,array $sou
     $s->bind_param('issssis',$student['id'],$student['NO_INDUK'],$action,$before,$after,$actor['id'],$actor['nama']);$s->execute();$s->close();
 }
 /** Called inside a transaction. Actor → student → target class → source placement/year. */
-function promotion_apply_student(mysqli $db,string $nis,int $targetClassId,array $ctx,?int $placementId=null,?int $level=null,bool $graduate=false,bool $custom=false):array {
+function promotion_apply_student(mysqli $db,string $nis,int $targetClassId,array $ctx,?int $placementId=null,?int $level=null,bool $graduate=false,bool $custom=false,?string $komiteStartMonth=null):array {
     $ctx=promotion_context($db,(int)$ctx['source_year_id'],(string)$ctx['target_year']);
     $actor=promotion_actor_lock($db);$student=promotion_lock_student($db,$nis);
     $target=null;
@@ -136,6 +136,7 @@ function promotion_apply_student(mysqli $db,string $nis,int $targetClassId,array
     $s=$db->prepare('UPDATE siswa SET KELAS=?,master_kelas_id=?,SPP_PERBULAN=? WHERE id=? AND unit_id=?');$s->bind_param('sidii',$newLevel,$targetClassId,$spp,$student['id'],$ctx['unit_id']);$s->execute();$s->close();
     $s=$db->prepare("INSERT INTO siswa_tahun_ajaran(tahun_ajaran_id,no_induk,kelas,master_kelas_id,kelas_rombel_snapshot,spp_perbulan_snapshot,komite_snapshot,status) VALUES(?,?,?,?,?,?,?,'aktif')");
     $s->bind_param('issisdd',$yearId,$nis,$newLevel,$targetClassId,$label,$spp,$komite);$s->execute();$destination=(int)$db->insert_id;$s->close();
+    if ($komiteStartMonth !== null) komite_set_start_month($db, $destination, $komiteStartMonth, false);
     du_bind_advance_placement($db,$destination);
     require_once __DIR__.'/spp_advance.php';spa_bind_placement($db,$destination);
     komite_sync_placement($db,$destination);

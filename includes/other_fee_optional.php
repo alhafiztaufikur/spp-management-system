@@ -87,7 +87,7 @@ function other_fee_optional_line(mysqli $db,string $choice,float $amount,string 
         throw new RuntimeException('Tarif '.$r['nama'].' berubah. Muat ulang formulir atau ajukan kembali perubahan.');
     }
     if (!$unchanged && abs($amount-$tariff)>.001) {
-        $message=$r['nama'].' harus dibayar tepat Rp '.number_format($tariff,0,',','.').', tetapi diisi Rp '.number_format($amount,0,',','.').'.';
+        $message=$r['nama'].' harus dibayar tepat Rp '.ofb_amount_label($tariff).', tetapi diisi Rp '.ofb_amount_label($amount).'.';
         if(class_exists('SppPaymentException')) throw new SppPaymentException(['code'=>'recurring_amount','severity'=>'error','title'=>'Biaya Berulang harus lunas','message'=>$message,'target'=>'biaya-lain-list']);
         throw new RuntimeException($message);
     }

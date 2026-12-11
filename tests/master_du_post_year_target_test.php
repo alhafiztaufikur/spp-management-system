@@ -4,6 +4,7 @@
 if (PHP_SAPI !== 'cli') { http_response_code(404); exit(1); }
 session_start();
 require_once __DIR__ . '/../koneksi.php';
+require_once __DIR__ . '/../includes/du_master_service.php';
 if (getenv('SPP_TEST_ALLOW_MUTATION') !== '1'
     || !preg_match('/^db_spp_audit_[a-z0-9_]+$/', DB_NAME)) {
     throw new RuntimeException('Tes ini hanya untuk clone audit dengan flag mutasi tes.');
@@ -45,8 +46,10 @@ $invalidYear = $arrayYear || in_array('--invalid-year', $argv, true);
 $_SESSION['csrf_master_du'] = $token;
 $_SERVER['HTTP_X_SPP_TEST_CURRENT_YEAR'] = $fallbackYear;
 $_GET = ['tahun' => $urlYear];
+$target = hp_one($koneksi, 'SELECT id,label,status FROM tahun_ajaran WHERE label=?', [$postedYear]);
 $_POST = ['tahun_ajaran' => $arrayYear ? ['tahun-salah'] : ($invalidYear ? 'tahun-salah' : $postedYear),
-    'aksi' => 'tutup', 'csrf_token' => $token];
+    'aksi' => 'tutup', 'csrf_token' => $token,
+    'expected_du_master' => du_master_version($koneksi, $target, [])];
 
 $warnings = [];
 set_error_handler(static function (int $severity, string $message) use (&$warnings): bool {

@@ -1,6 +1,11 @@
 <?php
-if (PHP_SAPI!=='cli' || getenv('SPP_TEST_ALLOW_MUTATION')!=='1' || !preg_match('/^db_spp_(audit|test)_/', (string)getenv('SPP_DB_NAME'))) exit(1);
+require_once __DIR__.'/http_form_scope.php';
+$isolated = (bool)getenv('SPP_TEST_ISOLATED_INSTANCE');
+if ($isolated) spp_test_assert_database_target();
+elseif (PHP_SAPI!=='cli' || getenv('SPP_TEST_ALLOW_MUTATION')!=='1'
+    || !preg_match('/^db_spp_(audit|test)_/', (string)getenv('SPP_DB_NAME'))) exit(1);
 require_once __DIR__.'/../koneksi.php';
+if ($isolated) spp_test_assert_database_target($koneksi);
 require_once __DIR__.'/../includes/psb_placement.php';
 function psb_assert(bool $ok, string $why): void { if (!$ok) throw new RuntimeException($why); }
 unit_set_context($koneksi, 0);
@@ -21,6 +26,10 @@ try {
             $s->bind_param('ssi',$nis,$name,$psb);$s->execute();$s->close();return $nis;
         };
         $one=$create('1');$two=$create('2');$missing=$create('3');$control=$create('4');
+        $yearId=class_current_academic_year_id($koneksi);
+        lf_query($koneksi, "INSERT INTO siswa_tahun_ajaran(tahun_ajaran_id,no_induk,kelas,master_kelas_id,kelas_rombel_snapshot,status)
+            VALUES(?,?,'0',?,'PSB','aktif')", [$yearId,$two,$psb]);
+        $legacyPlacementId = (int)$koneksi->insert_id;
         $missingBefore=$koneksi->query("SELECT * FROM siswa WHERE NO_INDUK='$missing'")->fetch_assoc();
         $date=date('Y-m-d H:i:s');$month=date('m');$calendarYear=date('Y');
         $pay=$koneksi->prepare("INSERT INTO bayar(NO_INDUK,KELAS,U_PSB,TGL_BYR,BULAN,TAHUN,th_ajaran,total_jumlah,payment_link_version) VALUES(?,'PSB',100000,?,?,?,?,100000,1)");
@@ -37,6 +46,29 @@ try {
             psb_assert((int)$koneksi->query("SELECT COUNT(*) FROM siswa_audit_log WHERE no_induk_snapshot='$nis'")->fetch_row()[0]===1,'Audit missing');
         }
         psb_assert($paymentBefore===$koneksi->query("SELECT * FROM bayar WHERE id=$paymentId")->fetch_assoc(),'Existing PSB payment changed');
+        $legacyPlacement = hp_one($koneksi,'SELECT id,kelas FROM siswa_tahun_ajaran WHERE no_induk=?',[$two]);
+        psb_assert((int)$legacyPlacement['id']===$legacyPlacementId && (int)$legacyPlacement['kelas']===$first,
+            'Legacy PSB placeholder must become the first-grade placement without duplicating it');
+        $corrected = $create('5');
+        $correctedStudent = hp_one($koneksi, 'SELECT id FROM siswa WHERE NO_INDUK=?', [$corrected]);
+        lf_query($koneksi, "INSERT INTO siswa_tahun_ajaran(tahun_ajaran_id,no_induk,kelas,master_kelas_id,kelas_rombel_snapshot,status)
+            VALUES(?,?,?,?,?,'dibatalkan')", [$yearId,$corrected,(string)$first,$a,$first.'A']);
+        $correctedPlacement = (int)$koneksi->insert_id;
+        $previous = [];
+        foreach (['07'=>'cancelled','08'=>'open'] as $month => $previousStatus) {
+            lf_query($koneksi, "INSERT INTO tagihan_komite(tahun_ajaran_id,penempatan_id,no_induk,kelas_rombel_snapshot,bulan,tahun,nominal_tagihan,status)
+                VALUES(?,?,?,?,?,?,100000,'cancelled')", [$yearId,$correctedPlacement,$corrected,$first.'A',$month,substr($year,0,4)]);
+            $previous[] = ['id'=>(int)$koneksi->insert_id,'status'=>$previousStatus,'penempatan_id'=>$correctedPlacement];
+        }
+        lf_query($koneksi, "INSERT INTO siswa_audit_log (siswa_id,no_induk_snapshot,aksi,before_data,after_data,admin_id,admin_name)
+            VALUES(?,?,'update',?,?,?,'QA')", [$correctedStudent['id'],$corrected,
+            json_encode(['bills'=>['tagihan_komite'=>$previous]],JSON_THROW_ON_ERROR),
+            json_encode(['action'=>'koreksi_pendaftaran_psb','cancelled_placement_ids'=>[$correctedPlacement]],JSON_THROW_ON_ERROR),$actor]);
+        $replacement = psb_placement_batch($koneksi, [$corrected], [$corrected=>$a], $year);
+        psb_assert(count($replacement['successes'])===1,'A corrected registration can be placed again');
+        psb_assert(hp_one($koneksi,'SELECT status FROM tagihan_komite WHERE id=?',[$previous[0]['id']])['status']==='cancelled'
+            && hp_one($koneksi,'SELECT status FROM tagihan_komite WHERE id=?',[$previous[1]['id']])['status']==='open',
+            'Placement may only restore Komite cancelled by the matching PSB correction');
         psb_assert($missingBefore===$koneksi->query("SELECT * FROM siswa WHERE NO_INDUK='$missing'")->fetch_assoc(),'Failure left partial student changes');
         psb_assert(!(int)$koneksi->query("SELECT COUNT(*) FROM siswa_tahun_ajaran WHERE no_induk='$missing'")->fetch_row()[0],'Failure created placement');
         // Independently execute the established initial placement path used by Data Siswa.
@@ -64,7 +96,6 @@ try {
             $failed=psb_placement_batch($koneksi,[$missing],[$missing=>$bad],$year);
             psb_assert(!$failed['successes'] && count($failed['failures'])===1,'Invalid target accepted');
         }
-        $yearId=class_current_academic_year_id($koneksi);
         $koneksi->query("INSERT INTO siswa_tahun_ajaran(tahun_ajaran_id,no_induk,kelas,master_kelas_id,kelas_rombel_snapshot,status) VALUES($yearId,'$missing','$first',$a,'TEST old history','aktif')");
         $oldPlacement=(int)$koneksi->insert_id;
         psb_assert(!psb_placement_batch($koneksi,[$missing],[$missing=>$a],$year)['successes'],'Existing placement overwritten');
@@ -76,6 +107,8 @@ try {
         $koneksi->query("UPDATE admin SET is_active=0 WHERE id=$actor");
         $blocked=false;try { psb_placement_batch($koneksi,[$missing],[$missing=>$a],$year); } catch (RuntimeException $e) { $blocked=true; }
         psb_assert($blocked,'Inactive actor accepted');$koneksi->query("UPDATE admin SET is_active=1 WHERE id=$actor");
+        // HTTP requests use one unit; this CLI suite switches units on one connection.
+        lb_cache($koneksi, true, null, true);
         echo 'PASS: unit '.$unit.' first-grade placement, same/leading-zero NIS, billing equivalence, immutable PSB payment, partial/replay/invalid targets and inactive identities'.PHP_EOL;
     }
     unit_set_context($koneksi,0);$_SESSION['active_unit_id']=0;$blocked=false;

@@ -30,11 +30,12 @@ function payment_return_entry_for_unit($token, int $paymentId, int $unitId): ?ar
         && $entry['payment'] === $paymentId ? $entry : null;
 }
 
-function payment_return_url($token, int $paymentId): string
+function payment_return_url($token, int $paymentId, bool $keepSelection=true): string
 {
     if (!$token) return 'lihat.php';
     $entry = payment_return_entry($token, $paymentId);
     unset($entry['query']['undated'], $entry['query']['include_undated']);
+    if (!$keepSelection) unset($entry['query']['selected'], $entry['query']['selected_unit']);
     return ($entry['route'] ?? 'riwayat_daftar_ulang.php') . ($entry ? '?'.http_build_query($entry['query']) : '');
 }
 

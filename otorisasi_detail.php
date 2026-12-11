@@ -15,6 +15,7 @@ try {
     if(!$id)throw new InvalidArgumentException('ID tidak valid.');
     $view=$_GET['view']??'history';
     if(!in_array($view,['history','queue'],true))throw new InvalidArgumentException('Tampilan tidak valid.');
+    session_write_close();
     $model=authorization_detail_model($koneksi,$id,$view==='queue',$source);$model['readonly']=$originalScope===0;
     ob_start();authorization_render_detail($model);$html=ob_get_clean();
     echo json_encode(['ok'=>true,'html'=>$html],JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR);

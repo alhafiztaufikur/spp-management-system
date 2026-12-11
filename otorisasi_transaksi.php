@@ -25,18 +25,16 @@ function authorization_redirect_flash(string $type, string $message, string $sta
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    if (($_POST['action'] ?? '') === 'reject' && !unit_is_super()) {
-        http_response_code(403); exit('Hanya Super Admin yang dapat memberi keputusan otorisasi.');
-    }
-    if (isRole('bendahara')) {
-        authorization_redirect_flash('error', 'Bendahara hanya dapat memeriksa data otorisasi.');
-    }
-    if (!hash_equals($csrfToken, (string)($_POST['csrf_token'] ?? ''))) {
+    $token = $_POST['csrf_token'] ?? null;
+    if (!is_string($token) || !hash_equals($csrfToken, $token)) {
         authorization_redirect_flash('error', 'Permintaan tidak valid atau sesi telah kedaluwarsa.');
     }
-    $requestId = (int)($_POST['request_id'] ?? 0);
-    $action = (string)($_POST['action'] ?? '');
-    $decisionNote = trim((string)($_POST['decision_note'] ?? ''));
+    $requestId = filter_var($_POST['request_id'] ?? null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
+    $action = $_POST['action'] ?? null;
+    $decisionNote = $_POST['decision_note'] ?? '';
+    if(!$requestId||!in_array($action,['cancel','reject'],true)||!is_string($decisionNote)){
+        authorization_redirect_flash('error','Permintaan otorisasi tidak valid.');
+    }
     try {
         transaction_authorization_assert_ready($koneksi);
         $koneksi->begin_transaction();
@@ -57,8 +55,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             transaction_authorization_decide($koneksi, $requestId, 'rejected', $currentId, $decisionNote);
             $message = 'Permintaan berhasil ditolak.';
-        } else {
-            throw new RuntimeException('Tindakan otorisasi tidak dikenali.');
         }
         $koneksi->commit();
         authorization_redirect_flash('success', $message);
@@ -68,6 +64,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
+if(isset($_GET['q'])&&!is_string($_GET['q']))filter_choice_error('pencarian');
+if(isset($_GET['view'])&&!in_array($_GET['view'],['queue','history'],true))filter_choice_error('tampilan');
+if($_SERVER['REQUEST_METHOD']==='GET'){
+    require_once __DIR__.'/includes/read_session.php';
+    read_session_release();
+}
 $allowedStatuses = ['pending', 'approved', 'rejected', 'cancelled', 'failed', 'all'];
 $historyView = ($_GET['view'] ?? (isset($_GET['status']) && $_GET['status'] !== 'pending' ? 'history' : 'queue')) === 'history';
 $statusChoices=filter_register('status',$_GET['status']??null,($historyView?array_fill_keys(array_diff($allowedStatuses,['all']),''):['pending'=>'Menunggu']),$historyView?'all':'pending','all');
@@ -83,69 +85,17 @@ $total = 0; $pages = 1;
 if (!in_array($statusFilter, $allowedStatuses, true)) $statusFilter = 'pending';
 $search = trim((string)($_GET['q'] ?? ''));
 
-$where = [];
-$params = [];
-$types = '';
-if (isRole('kasir')) {
-    $where[] = 'r.requested_by=?';
-    $params[] = $currentId;
-    $types .= 'i';
-}
-if ($statusFilter !== 'all') {
-    $where[] = 'r.status=?';
-    $params[] = $statusFilter;
-    $types .= 's';
-}
-if ($search !== '') {
-    $where[] = '(r.transaction_reference LIKE ? OR r.no_induk_snapshot LIKE ? OR r.student_name_snapshot LIKE ? OR req.nama LIKE ?)';
-    $like = '%' . $search . '%';
-    array_push($params, $like, $like, $like, $like);
-    $types .= 'ssss';
-}
-if ($kind !== 'all') { $where[]='r.action=?';$params[]=$kind;$types.='s'; }
-$sql = "SELECT r.*,req.nama requested_by_name,req.role requested_by_role,req.username requested_by_username,reviewer.nama decided_by_name FROM transaksi_otorisasi r LEFT JOIN admin req ON req.id=r.requested_by LEFT JOIN admin reviewer ON reviewer.id=r.decided_by" . ($where ? ' WHERE '.implode(' AND ',$where) : '');
-
 $requests = [];
 $schemaError = null;
 try {
     transaction_authorization_assert_ready($koneksi);
-    $result=authorization_combined_page($koneksi,$historyView,$source,$kind,$search,$page,$statusChoices,$menu);
+    $result=authorization_combined_page($koneksi,$historyView,$source,$kindChoices,$search,$page,$statusChoices,$menu);
     $requests=$result['rows'];$total=$result['total'];$page=$result['page'];$pages=$result['pages'];
 } catch (Throwable $error) {
-    $schemaError = $error->getMessage();
+    error_log('Daftar otorisasi: '.$error->getMessage());
+    $schemaError = 'Daftar otorisasi belum dapat dimuat. Silakan muat ulang halaman.';
 }
 
-function authorization_amount_from_payload(array $payload): float
-{
-    $keys = ['uang_psb','uang_spp','uang_komite','uang_du'];
-    $total = 0.0;
-    foreach ($keys as $key) {
-        $raw = trim((string)($payload[$key] ?? 0));
-        $total += is_numeric($raw) ? (float)$raw : (float)str_replace(['.', ','], ['', '.'], $raw);
-    }
-    foreach (($payload['biaya_lain_nominal'] ?? []) as $value) {
-        $raw = trim((string)$value);
-        $total += is_numeric($raw) ? (float)$raw : (float)str_replace(['.', ','], ['', '.'], $raw);
-    }
-    $discountRaw = trim((string)($payload['potongan_spp'] ?? 0));
-    $discount = is_numeric($discountRaw) ? (float)$discountRaw : (float)str_replace(['.', ','], ['', '.'], $discountRaw);
-    return max($total - $discount, 0);
-}
-
-function authorization_request_summary(array $request): array
-{
-    $before = json_decode((string)$request['before_snapshot'], true);
-    $payload = json_decode((string)($request['proposed_payload'] ?? ''), true);
-    $payment = is_array($before) ? ($before['payment'] ?? []) : [];
-    $payload = is_array($payload) ? $payload : [];
-    return [
-        'before_total' => (float)($payment['total_jumlah'] ?? 0),
-        'after_total' => $request['action'] === 'hapus' ? 0.0 : authorization_amount_from_payload($payload),
-        'before_period' => trim((string)($payment['BULAN'] ?? '') . ' ' . (string)($payment['TAHUN'] ?? '')),
-        'after_period' => trim((string)($payload['bulan_bayar'] ?? '') . ' ' . (string)($payload['tahun_bayar'] ?? '')),
-        'method' => (string)($payload['sistem_pembayaran'] ?? $payment['sistem_pembayaran'] ?? ''),
-    ];
-}
 ?>
 <!DOCTYPE html>
 <html lang="id" data-palette="<?= unit_palette_for_view(isset($reportUnitId) ? (int)$reportUnitId : null) ?>">
@@ -213,12 +163,11 @@ function authorization_request_summary(array $request): array
       <?php
       $items=[];
       foreach($requests as $row) {
-          $snapshot=json_decode($row['before_snapshot']??'null',true);$identity=$snapshot['payment']??$snapshot['transaction']??[];
-          $type=$row['source'];$reference=$type==='pembayaran'?'TRX-'.str_pad((string)$row['payment_id'],6,'0',STR_PAD_LEFT):'TB-'.($type==='tabungan_masuk'?'M':'K').'-'.$row['unit_id'].'-'.str_pad((string)$row['payment_id'],6,'0',STR_PAD_LEFT);
-          $items[]=['id'=>(int)($historyView?$row['payment_id']:$row['id']),'source'=>$type,'menu'=>$row['menu'],'unit_id'=>(int)$row['unit_id'],'reference'=>$reference,
-              'student'=>$identity['NAMA']??'Tidak tercatat','nis'=>$identity['NO_INDUK']??'','action'=>$row['action'],
+          $type=$row['source'];
+          $items[]=['id'=>(int)($historyView?$row['payment_id']:$row['id']),'source'=>$type,'menu'=>$row['menu'],'unit_id'=>(int)$row['unit_id'],'reference'=>$row['reference'],
+              'student'=>$row['student_name']??'Tidak tercatat','nis'=>$row['nis']??'','action'=>$row['action'],
               'label'=>($type==='pembayaran'?payment_activity_labels():savings_activity_labels())[$row['action']]??$row['action'],'name'=>$row['actor_name']?:'Tidak tercatat',
-              'username'=>$row['actor_username'],'role'=>$row['actor_role'],'time'=>$row['occurred_at'],'authorization_id'=>$row['authorization_id']];
+              'role'=>$row['actor_role']??'','time'=>$row['occurred_at'],'authorization_id'=>$row['authorization_id']];
       }
       $selected=null;$requestedSelection=(int)($_GET['selected']??0);$requestedUnit=(int)($_GET['selected_unit']??0);
       foreach($items as $i=>$item) if($item['id']===$requestedSelection && (!$requestedUnit || $requestedUnit===$item['unit_id']) && ($item['source']===($_GET['selected_source']??'pembayaran'))) $selected=$i;
@@ -241,16 +190,16 @@ function authorization_request_summary(array $request): array
             <input type="hidden" name="q" value="<?= authorization_escape($search) ?>">
             <?php foreach(['kind'=>$kindChoices,'status'=>$statusChoices] as $name=>$choices): foreach($choices as $choice): ?><input type="hidden" name="<?= $name ?>[]" value="<?= authorization_escape($choice) ?>"><?php endforeach; endforeach; ?>
             <div class="auth-export-selection"><label><input type="checkbox" data-export-all-page <?= !$items?'disabled':'' ?>> Pilih semua di halaman ini</label><span data-export-count role="status">0 transaksi dipilih</span></div>
-            <div class="auth-export-actions"><button class="btn btn-ghost btn-sm" type="button" data-export-clear disabled>Bersihkan pilihan</button><button class="btn btn-primary btn-sm" type="submit" data-export-selected disabled><?= authorization_icon('pdf') ?> Cetak Terpilih</button><a class="btn btn-ghost btn-sm" href="otorisasi_export_pdf.php?<?= authorization_escape(filter_build_query(['menu'=>$menu,'source'=>$source,'kind'=>$kind,'status'=>$statusFilter,'q'=>$search])) ?>"><?= authorization_icon('pdf') ?> Cetak Semua Hasil Filter</a></div>
+            <div class="auth-export-actions"><button class="btn btn-ghost btn-sm" type="button" data-export-clear disabled>Bersihkan pilihan</button><button class="btn btn-primary btn-sm" type="submit" data-export-selected disabled><?= authorization_icon('pdf') ?> Cetak Terpilih</button><a class="btn btn-ghost btn-sm" href="otorisasi_export_pdf.php?<?= authorization_escape(filter_build_query(['menu'=>$menu,'source'=>$source,'kind'=>$kindChoices,'status'=>$statusChoices,'q'=>$search])) ?>"><?= authorization_icon('pdf') ?> Cetak Semua Hasil Filter</a></div>
             <noscript><small>Aktifkan JavaScript untuk menyimpan pilihan cetak lintas halaman. Cetak Semua Hasil Filter tetap tersedia.</small></noscript>
           </form>
           <?php endif; endif; ?>
           <div class="auth-record-list <?= $historyView && unit_is_super()?'has-export-choices':'' ?>">
           <?php if(!$items): ?><div class="auth-empty"><strong><?= $historyView?'Belum ada riwayat perubahan':'Belum ada pengajuan menunggu' ?></strong><p>Tidak ada data yang cocok dengan filter saat ini.</p></div><?php endif; ?>
           <?php foreach($items as $index=>$item): [$status,$tone,$icon]=authorization_badge($item['action']);
-              $query=['menu'=>$menu,'source'=>$source,'selected_source'=>$item['source'],'view'=>$historyView?'history':'queue','kind'=>$kind,'status'=>$statusFilter,'q'=>$search,'page'=>$page,'selected'=>$item['id'],'selected_unit'=>$item['unit_id']]; ?>
+              $query=['menu'=>$menu,'source'=>$source,'selected_source'=>$item['source'],'view'=>$historyView?'history':'queue','kind'=>$kindChoices,'status'=>$statusChoices,'q'=>$search,'page'=>$page,'selected'=>$item['id'],'selected_unit'=>$item['unit_id']]; ?>
               <?php if($historyView && unit_is_super()): ?><div class="auth-record-row"><label class="auth-export-check"><input type="checkbox" data-export-choice data-source="<?= $item['source'] ?>" data-id="<?= $item['id'] ?>" data-unit="<?= $item['unit_id'] ?>" aria-label="Pilih <?= authorization_escape($item['reference'].' '.$item['student']) ?> untuk PDF"></label><?php endif; ?>
-              <a class="auth-record <?= $icon==='delete'?'auth-record-text-action':'' ?> <?= $selected===$index?'is-selected':'' ?>" href="?<?= authorization_escape(filter_build_query($query)) ?>" data-auth-record data-index="<?= $index ?>" data-source="<?= $item['source'] ?>" data-id="<?= $item['id'] ?>" data-unit="<?= $item['unit_id'] ?>" <?= $selected===$index?'aria-current="true"':'' ?>>
+              <a class="auth-record <?= $historyView||$icon==='delete'?'auth-record-text-action':'' ?> <?= $selected===$index?'is-selected':'' ?>" href="?<?= authorization_escape(filter_build_query($query)) ?>" data-auth-record data-index="<?= $index ?>" data-source="<?= $item['source'] ?>" data-id="<?= $item['id'] ?>" data-unit="<?= $item['unit_id'] ?>" <?= $selected===$index?'aria-current="true"':'' ?>>
                 <?php if($icon!=='delete'): ?><span class="auth-action-icon auth-tone-<?= $tone ?>"><?= authorization_icon($icon) ?></span><?php endif; ?>
                 <div class="auth-record-identity"><span class="auth-menu-badge"><?= authorization_escape(authorization_menu_label($item['menu'])) ?></span><strong><?= authorization_escape($item['reference']) ?></strong><span><?= authorization_escape($item['student']) ?></span><small>NIS <?= authorization_escape($item['nis']) ?><?= unit_active_id()===0?' ? '.authorization_escape(unit_label($item['unit_id'])):'' ?></small></div>
                 <div class="auth-record-action"><strong><?= authorization_escape($item['label']) ?></strong><small><?= $item['authorization_id']?'Pengajuan #'.(int)$item['authorization_id']:'Perubahan langsung' ?></small></div>
@@ -261,13 +210,16 @@ function authorization_request_summary(array $request): array
           <?php endforeach; ?></div>
         </section>
         <section class="auth-detail-panel main-card" aria-label="Detail transaksi terpilih">
-          <header class="auth-panel-heading"><h3><?= $historyView?'Detail Riwayat Aktivitas':'Detail Pengajuan' ?></h3><div class="auth-detail-nav"><button class="btn btn-ghost btn-sm" type="button" data-auth-prev aria-label="Transaksi sebelumnya" disabled><?= authorization_icon('left') ?></button><button class="btn btn-ghost btn-sm" type="button" data-auth-next aria-label="Transaksi berikutnya" disabled><?= authorization_icon('right') ?></button></div></header>
+          <header class="auth-panel-heading"><h3><?= $historyView?'Detail Riwayat Aktivitas':'Detail Pengajuan' ?></h3><div class="auth-detail-nav">
+            <button class="btn btn-ghost btn-sm" type="button" data-auth-prev aria-label="Transaksi sebelumnya" disabled><?= authorization_icon('left') ?><?php if($historyView): ?><span class="auth-nav-label">Sebelumnya</span><?php endif; ?></button>
+            <button class="btn btn-ghost btn-sm" type="button" data-auth-next aria-label="Transaksi berikutnya" disabled><?= authorization_icon('right') ?><?php if($historyView): ?><span class="auth-nav-label">Berikutnya</span><?php endif; ?></button>
+          </div></header>
           <div class="auth-detail-body" data-auth-detail aria-live="polite"><?php if($detail): authorization_render_detail($detail);else: ?><div class="auth-empty"><?= authorization_escape($detailError??'Pilih transaksi pada daftar untuk melihat detail.') ?></div><?php endif; ?></div>
         </section>
       </div>
-      <?php echo pagination_controls($page,$pages,static fn($target)=>'?'.filter_build_query(['menu'=>$menu,'source'=>$source,'view'=>$historyView?'history':'queue','status'=>$statusFilter,'kind'=>$kind,'q'=>$search,'page'=>$target])); ?>
+      <?php echo pagination_controls($page,$pages,static fn($target)=>'?'.filter_build_query(['menu'=>$menu,'source'=>$source,'view'=>$historyView?'history':'queue','status'=>$statusChoices,'kind'=>$kindChoices,'q'=>$search,'page'=>$target])); ?>
       <div class="workflow-pages pagination-mobile"><span><?= number_format($total) ?> <?= $historyView?'transaksi':'permintaan' ?> &middot; Halaman <?= $page ?> dari <?= $pages ?></span><div>
-      <?php foreach(['Sebelumnya'=>$page-1,'Berikutnya'=>$page+1] as $label=>$target): if($target>=1&&$target<=$pages): ?><a class="btn btn-ghost btn-sm" href="?<?= htmlspecialchars(filter_build_query(['menu'=>$menu,'source'=>$source,'view'=>$historyView?'history':'queue','status'=>$statusFilter,'kind'=>$kind,'q'=>$search,'page'=>$target])) ?>"><?= $label ?></a><?php endif; endforeach; ?></div></div>
+      <?php foreach(['Sebelumnya'=>$page-1,'Berikutnya'=>$page+1] as $label=>$target): if($target>=1&&$target<=$pages): ?><a class="btn btn-ghost btn-sm" href="?<?= htmlspecialchars(filter_build_query(['menu'=>$menu,'source'=>$source,'view'=>$historyView?'history':'queue','status'=>$statusChoices,'kind'=>$kindChoices,'q'=>$search,'page'=>$target])) ?>"><?= $label ?></a><?php endif; endforeach; ?></div></div>
       </div>
     </main>
   </div>

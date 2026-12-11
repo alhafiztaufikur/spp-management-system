@@ -29,7 +29,6 @@ $statuses=filter_register('status',$_GET['status']??null,array_fill_keys(['pendi
 $kinds=filter_register('kind',$_GET['kind']??null,['edit'=>'Edit','hapus'=>'Hapus'],'all','all');
 foreach($statuses as $choice)if($choice!=='*'&&!in_array($choice,['pending','approved','rejected','cancelled','failed'],true))filter_choice_error('status');
 foreach($kinds as $choice)if($choice!=='*'&&!in_array($choice,['edit','hapus'],true))filter_choice_error('jenis perubahan');
-$status=filter_scalar($statuses,'all');$kind=filter_scalar($kinds,'all');
 try{$source=authorization_source($_GET['source']??'all',true);$menu=authorization_menu($_GET['menu']??'all');}catch(InvalidArgumentException $e){http_response_code(400);exit(authorization_escape($e->getMessage()));}
 require_once __DIR__.'/includes/report_artifact.php';
 if($_SERVER['REQUEST_METHOD']==='GET'&&session_status()===PHP_SESSION_ACTIVE)session_write_close();
@@ -38,18 +37,18 @@ $q=trim((string)($_GET['q']??''));$models=[];$unmatched=$selection??[];
 try {
     // All pages and event details belong to the same consistent read snapshot.
     $koneksi->begin_transaction(MYSQLI_TRANS_START_READ_ONLY | MYSQLI_TRANS_START_WITH_CONSISTENT_SNAPSHOT);
-    $first=authorization_combined_page($koneksi,true,$source,$kind,$q,1,$statuses,$menu);
-    for($page=1;$page<=$first['pages'];$page++) {
-        $result=$page===1?$first:authorization_combined_page($koneksi,true,$source,$kind,$q,$page,$statuses,$menu);
-        foreach($result['rows'] as $row) {
-            $key=($row['source']==='pembayaran'?'':$row['source'].'|').(int)$row['unit_id'].'|'.(int)$row['payment_id'];
-            if ($selection!==null && !isset($selection[$key])) continue;
-            unset($unmatched[$key]);
+    $result=authorization_combined_page($koneksi,true,$source,$kinds,$q,null,$statuses,$menu);
+    $readDetails=$_SERVER['REQUEST_METHOD']==='GET';
+    foreach($result['rows'] as $row) {
+        $key=($row['source']==='pembayaran'?'':$row['source'].'|').(int)$row['unit_id'].'|'.(int)$row['payment_id'];
+        if ($selection!==null && !isset($selection[$key])) continue;
+        unset($unmatched[$key]);
+        if($readDetails){
             authorization_read_unit($koneksi,(string)$row['unit_id']);
             $model=authorization_detail_model($koneksi,(int)$row['payment_id'],false,$row['source']);$model['menu']=$row['menu'];$models[]=$model;
-            unit_set_context($koneksi,$scope);
         }
     }
+    if($scope===0)unit_set_context($koneksi,0);
     if ($unmatched) throw new InvalidArgumentException('Sebagian pilihan tidak termasuk hasil filter atau unit yang diizinkan. Pilih kembali transaksi.');
     $koneksi->commit();
 }catch(InvalidArgumentException $e){$koneksi->rollback();unit_set_context($koneksi,$scope);http_response_code(400);exit(authorization_escape($e->getMessage()));}

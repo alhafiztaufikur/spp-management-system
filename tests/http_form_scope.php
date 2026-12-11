@@ -98,3 +98,11 @@ function spp_test_form_scope(string $html, string $requiredField): string {
     }
     throw new RuntimeException('Expected application form with field ' . $requiredField . ' is missing.');
 }
+
+function spp_test_student_edit_version(string $html): string {
+    $form = spp_test_form_scope($html, 'no_induk');
+    if (!preg_match('/name="student_version" value="([a-f0-9]{64})"/', $form, $match)) {
+        throw new RuntimeException('Student edit version is missing.');
+    }
+    return $match[1];
+}

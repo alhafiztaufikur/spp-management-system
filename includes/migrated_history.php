@@ -56,21 +56,31 @@ function mh_payment_source(mysqli $db,bool $deleted=false,int|array|null $target
     if(lop_ready($db))$parts[]="SELECT -(1000000000+p.id),p.unit_id,COALESCE(s.NO_INDUK,o.source_identity),".$time['value'].",p.total,CONCAT('legacy:',p.unit_id,':',LOWER(HEX(COALESCE(p.source_operator,'')))),p.class_snapshot,p.class_snapshot,NULL,".$time['updated'].",p.source_period,'',0,s.id,o.id,o.name,s.NO_induk_diknas,COALESCE(s.master_kelas_id,g.master_kelas_id),IF(s.id IS NULL,'account','student'),'legacy',p.class_snapshot,".$time['precision'].",b.completed_at,p.source_date,p.source_period
         FROM legacy_op_payments p JOIN legacy_op_owners o ON o.id=p.owner_id AND o.unit_id=p.unit_id LEFT JOIN siswa s ON s.id=o.student_id AND s.unit_id=o.unit_id LEFT JOIN legacy_op_groups g ON g.id=o.group_id AND g.unit_id=o.unit_id JOIN legacy_full_batches b ON b.id=p.batch_id AND b.unit_id=p.unit_id ".$time['join']." WHERE b.state='completed' AND p.cancelled=".($deleted?'1':'0').$opTarget;
     if($deleted){
-        $fields=['id'=>'BIGINT','unit_id'=>'INT','NO_INDUK'=>'VARCHAR(255)','TGL_BYR'=>'DATETIME','total_jumlah'=>'DECIMAL(15,2)','user_id'=>'VARCHAR(255)','KELAS'=>'VARCHAR(100)','kelas_rombel_snapshot'=>'VARCHAR(100)','created_at'=>'DATETIME','updated_at'=>'DATETIME','BULAN'=>'VARCHAR(100)','TAHUN'=>'VARCHAR(20)','payment_link_version'=>'INT'];
-        $cols=[];foreach($fields as $n=>$type)$cols[]="`$n` $type PATH '$.payment.$n' NULL ON EMPTY NULL ON ERROR";
-        $archive="(SELECT j.* FROM pembayaran_aktivitas a JOIN JSON_TABLE(CAST(a.before_snapshot AS JSON),'$' COLUMNS (".implode(',',$cols).")) j WHERE a.action='deleted' AND NOT EXISTS(SELECT 1 FROM pembayaran_aktivitas n WHERE n.payment_id=a.payment_id AND n.unit_id=a.unit_id AND n.action='deleted' AND n.id>a.id))";
-        $parts[0]=str_replace('FROM bayar p','FROM '.$archive.' p',$parts[0]);
+        $fields=['NO_INDUK'=>'VARCHAR(255)','NAMA'=>'VARCHAR(255)','NO_induk_diknas'=>'VARCHAR(255)','TGL_BYR'=>'DATETIME','total_jumlah'=>'DECIMAL(15,2)','user_id'=>'VARCHAR(255)','KELAS'=>'VARCHAR(100)','kelas_rombel_snapshot'=>'VARCHAR(100)','created_at'=>'DATETIME','updated_at'=>'DATETIME','BULAN'=>'VARCHAR(100)','TAHUN'=>'VARCHAR(20)','payment_link_version'=>'INT'];
+        $cols=[];foreach($fields as $n=>$type)$cols[]="`$n` $type PATH '$.$n' NULL ON EMPTY NULL ON ERROR";
+        $archive="(SELECT a.payment_id id,a.unit_id,j.* FROM pembayaran_aktivitas a JOIN JSON_TABLE(CAST(a.before_snapshot AS JSON),'$.payment' COLUMNS (".implode(',',$cols).")) j WHERE a.action='deleted' AND NOT EXISTS(SELECT 1 FROM pembayaran_aktivitas n WHERE n.payment_id=a.payment_id AND n.unit_id=a.unit_id AND n.action='deleted' AND (n.occurred_at>a.occurred_at OR (n.occurred_at=a.occurred_at AND n.id>a.id))))";
+        $parts[0]=str_replace(
+            ['FROM bayar p',"COALESCE(s.NAMA,'Tidak tercatat') NAMA",'s.NO_induk_diknas,s.master_kelas_id'],
+            ['FROM '.$archive.' p',"COALESCE(NULLIF(p.NAMA,''),s.NAMA,'Tidak tercatat') NAMA","COALESCE(NULLIF(p.NO_induk_diknas,''),s.NO_induk_diknas) NO_induk_diknas,s.master_kelas_id"],
+            $parts[0]
+        );
     }
     return hp_sql($db,'('.implode(' UNION ALL ',$parts).')');
 }
 
 /** Rank the unfiltered history using narrow rows, then hydrate the bounded page in one batch. */
-function mh_payment_order_source(mysqli $db): string {
+function mh_payment_order_source(mysqli $db, string $kind, ?array $period, int $limit = 0): array {
     $time=lful_read_ready($db)||lop_ready($db)?payment_time_projection($db):['value'=>'p.source_date','join'=>''];
-    $parts=["SELECT p.id,p.unit_id,p.TGL_BYR,p.TGL_BYR stored_datetime,'system' source_kind FROM bayar p"];
-    if(lful_read_ready($db))$parts[]="SELECT -p.id,p.unit_id,".$time['value'].",p.source_date,'legacy' FROM legacy_full_payments p JOIN siswa s ON s.id=p.student_id AND s.unit_id=p.unit_id JOIN legacy_full_batches b ON b.id=p.batch_id AND b.unit_id=p.unit_id ".$time['join']." WHERE b.state='completed'";
-    if(lop_ready($db))$parts[]="SELECT -(1000000000+p.id),p.unit_id,".$time['value'].",p.source_date,'legacy' FROM legacy_op_payments p JOIN legacy_op_owners o ON o.id=p.owner_id AND o.unit_id=p.unit_id JOIN legacy_full_batches b ON b.id=p.batch_id AND b.unit_id=p.unit_id ".$time['join']." WHERE b.state='completed' AND p.cancelled=0";
-    return hp_sql($db,'('.implode(' UNION ALL ',$parts).')');
+    $parts=[];$args=[];
+    $add=static function(string $sql,string $stored)use(&$parts,&$args,$period,$limit):void{
+        if($period!==null){$sql.=" AND $stored>=? AND $stored<?";array_push($args,...$period);}
+        if($limit>0)$sql.=" ORDER BY TGL_BYR DESC,unit_id,id DESC LIMIT $limit";
+        $parts[]=$limit>0?'('.$sql.')':$sql;
+    };
+    if($kind!=='legacy')$add("SELECT p.id,p.unit_id,p.TGL_BYR FROM bayar p WHERE TRUE",'p.TGL_BYR');
+    if($kind!=='system'&&lful_read_ready($db))$add("SELECT -p.id id,p.unit_id,{$time['value']} TGL_BYR FROM legacy_full_payments p JOIN siswa s ON s.id=p.student_id AND s.unit_id=p.unit_id JOIN legacy_full_batches b ON b.id=p.batch_id AND b.unit_id=p.unit_id {$time['join']} WHERE b.state='completed'",'p.source_date');
+    if($kind!=='system'&&lop_ready($db))$add("SELECT -(1000000000+p.id) id,p.unit_id,{$time['value']} TGL_BYR FROM legacy_op_payments p JOIN legacy_op_owners o ON o.id=p.owner_id AND o.unit_id=p.unit_id JOIN legacy_full_batches b ON b.id=p.batch_id AND b.unit_id=p.unit_id {$time['join']} WHERE b.state='completed' AND p.cancelled=0",'p.source_date');
+    return [hp_sql($db,'('.implode(' UNION ALL ',$parts).')'),$args];
 }
 
 function mh_choice(array $input,string $key,array $allowed,string $default): string {
@@ -103,7 +113,7 @@ function mh_payment_simple_count(mysqli $db,array $input,array $classFilter,arra
 }
 
 /** Count and page use the same filters, including the requested date range. */
-function mh_payment_page(mysqli $db,array $input,array $classFilter,array $operators,string $start,string $end,int $page,int $size): array {
+function mh_payment_page(mysqli $db,array $input,array $classFilter,array $operators,string $start,string $end,int $page,int $size,bool $exportAll=false): array {
     $source=mh_payment_source($db,($input['view']??'')==='deleted');$where=' WHERE 1=1';$args=[];
     $feeMaster=other_fee_history_context($db,$input);
     if($feeMaster)$where.=other_fee_history_predicate($db,$feeMaster,($input['view']??'')==='deleted');
@@ -137,23 +147,43 @@ function mh_payment_page(mysqli $db,array $input,array $classFilter,array $opera
     if(($input['undated']??'')==='1')$period=' AND p.id<0 AND p.TGL_BYR IS NULL';
     elseif(($input['all_periods']??'')!=='1'){$period=" AND $dateColumn>=? AND $dateColumn<?";$periodArgs=[$start,$end];}
     $params=array_merge($args,$periodArgs);
+    $order=' ORDER BY p.TGL_BYR DESC,p.unit_id,p.id DESC';
+    $export=['fee_master'=>$feeMaster,'read_sql'=>"SELECT p.*$feeSelect FROM $source p $where $period$order",'read_args'=>$params];
+    if($exportAll)return $export;
     $simpleCount=mh_payment_simple_count($db,$input,$classFilter,$operators,$period===''?null:[$start,$end]);
-    $total=$simpleCount??(int)hp_one($db,"SELECT COUNT(*) n FROM $source p $where $period",$params)['n'];
-    $compact=$simpleCount!==null&&$owner==='all'&&($input['view']??'')!=='deleted';
-    $pageSource=$compact?mh_payment_order_source($db):$source;
-    $pages=max(1,(int)ceil($total/$size));$page=min(max(1,$page),$pages);
-    $selected=(int)($input['selected']??0);
-    $targetSource=$selected?mh_payment_source($db,($input['view']??'')==='deleted',$selected):$source;
-    if($selected&&($target=hp_one($db,"SELECT p.id,p.unit_id,p.TGL_BYR FROM $targetSource p $where $period AND p.id=?",array_merge($params,[$selected])))){
-        $rankWhere=' AND (p.TGL_BYR>? OR (p.TGL_BYR<=>? AND (p.unit_id<? OR (p.unit_id=? AND p.id>?))) OR (? IS NULL AND p.TGL_BYR IS NOT NULL))';
-        $rank=(int)hp_one($db,"SELECT COUNT(*) n FROM $pageSource p $where $period $rankWhere",array_merge($params,[$target['TGL_BYR'],$target['TGL_BYR'],$target['unit_id'],$target['unit_id'],$target['id'],$target['TGL_BYR']]))['n'];
-        $page=intdiv($rank,$size)+1;
+    // Active counts use the stored date for the period and need no Legacy clock evidence.
+    if($simpleCount===null){
+        $countSource=(($input['view']??'')==='deleted'||($input['undated']??'')==='1')?$source:mh_payment_source($db,false,null,false);
+        $total=(int)hp_one($db,"SELECT COUNT(*) n FROM $countSource p $where $period",$params)['n'];
+    }else{
+        $total=$simpleCount;
     }
-    $offset=($page-1)*$size;
-    $rows=hp_rows($db,"SELECT p.*$feeSelect FROM $pageSource p $where $period ORDER BY p.TGL_BYR DESC,p.unit_id,p.id DESC LIMIT $size OFFSET $offset",$params);
-    if($compact&&$rows){$hydrate=mh_payment_source($db,false,array_column($rows,'id'));$rows=hp_rows($db,"SELECT p.* FROM $hydrate p ORDER BY p.TGL_BYR DESC,p.unit_id,p.id DESC");}
-    return ['fee_master'=>$feeMaster,'rows'=>$rows,'total'=>$total,'pages'=>$pages,'page'=>$page,'offset'=>$offset,
-        'read_sql'=>"SELECT p.*$feeSelect FROM $source p $where $period ORDER BY p.TGL_BYR DESC,p.unit_id,p.id DESC",'read_args'=>$params];
+    $compact=$simpleCount!==null&&$owner==='all'&&($input['undated']??'')!=='1';
+    $pages=max(1,(int)ceil($total/$size));$page=min(max(1,$page),$pages);
+    $readPage=static function(int $page)use($db,$compact,$kind,$periodArgs,$source,$where,$period,$feeSelect,$order,$params,$size):array{
+        $offset=($page-1)*$size;
+        if(!$compact)return hp_rows($db,"SELECT p.*$feeSelect FROM $source p $where $period$order LIMIT $size OFFSET $offset",$params);
+        // Only the first offset+size rows of each source can reach this page.
+        [$ranked,$args]=mh_payment_order_source($db,$kind,$periodArgs?:null,$offset+$size);
+        return hp_rows($db,"SELECT p.id FROM $ranked p$order LIMIT $size OFFSET $offset",$args);
+    };
+    $rows=$total?$readPage($page):[];
+    $selected=(int)($input['selected']??0);
+    if($total&&$selected&&!in_array($selected,array_map('intval',array_column($rows,'id')),true)){
+        $targetSource=mh_payment_source($db,($input['view']??'')==='deleted',$selected);
+        $target=hp_one($db,"SELECT p.id,p.unit_id,p.TGL_BYR FROM $targetSource p $where $period AND p.id=?",array_merge($params,[$selected]));
+        if($target){
+            [$ranked,$rankArgs]=$compact?mh_payment_order_source($db,$kind,$periodArgs?:null):[$source,$params];
+            $rankFilter=$compact?' WHERE TRUE':"$where $period";
+            $rankFilter.=' AND (p.TGL_BYR>? OR (p.TGL_BYR<=>? AND (p.unit_id<? OR (p.unit_id=? AND p.id>?))) OR (? IS NULL AND p.TGL_BYR IS NOT NULL))';
+            array_push($rankArgs,$target['TGL_BYR'],$target['TGL_BYR'],$target['unit_id'],$target['unit_id'],$target['id'],$target['TGL_BYR']);
+            $rank=(int)hp_one($db,"SELECT COUNT(*) n FROM $ranked p $rankFilter",$rankArgs)['n'];
+            $page=intdiv($rank,$size)+1;
+            $rows=$readPage($page);
+        }
+    }
+    if($compact&&$rows){$hydrate=mh_payment_source($db,false,array_column($rows,'id'));$rows=hp_rows($db,"SELECT p.* FROM $hydrate p$order");}
+    return $export+['rows'=>$rows,'total'=>$total,'pages'=>$pages,'page'=>$page,'offset'=>($page-1)*$size];
 }
 
 function mh_savings_account_source(bool $operatorEvidence=true,bool $archived=false): string {
@@ -174,18 +204,29 @@ function mh_savings_account_source(bool $operatorEvidence=true,bool $archived=fa
         JOIN legacy_full_batches b ON b.id=j.batch_id AND b.unit_id=j.unit_id WHERE b.state='completed' AND $status";
 }
 
-function mh_savings_source(mysqli $db,bool $operatorEvidence=true,?array $target=null): string {
+function mh_savings_source(mysqli $db,bool $operatorEvidence=true,?array $target=null,?array $pageKeys=null): string {
     require_once __DIR__.'/savings_operator.php';
     $parts=[];$targetId=(int)($target['id']??0);$targetKind=$target['kind']??'';
+    $native=['masuk'=>[],'keluar'=>[]];$full=[];$op=[];
+    foreach($pageKeys??[] as $key){
+        $id=(int)$key['id'];
+        if($id>0)$native[$key['jenis']][]=$id;
+        elseif($id<-1000000000)$op[]=-1000000000-$id;
+        else $full[]=-$id;
+    }
+    $limitIds=static fn(string $column,array $ids):string=>$ids?$column.' IN ('.implode(',',array_unique($ids)).')':'FALSE';
     foreach(['transaksi_m'=>'masuk','transaksi_k'=>'keluar'] as $table=>$kind){
         $amount=$kind==='masuk'?'t.MASUK nominal,0 keluar':'0 nominal,t.KELUAR keluar';
         $actor=$operatorEvidence?savings_operator_owner_sql('t.unit_id',"'$kind'",'t.id','t.user_id'):'0';
         $targetWhere=$target?($targetId>0&&$targetKind===$kind?' WHERE t.id='.$targetId:' WHERE FALSE'):'';
+        if($pageKeys!==null)$targetWhere=' WHERE '.$limitIds('t.id',$native[$kind]);
         $parts[]="SELECT t.id,t.unit_id,t.NO_INDUK,s.id student_id,NULL legacy_owner_id,s.NAMA,s.NO_induk_diknas,s.KELAS,s.master_kelas_id current_class_id,t.TANGGAL,$amount,'$kind' jenis,t.user_id,t.keterangan,CAST(($actor) AS CHAR) operator_key,'native' origin,0 adjustment_delta FROM $table t LEFT JOIN siswa s ON s.NO_INDUK=t.NO_INDUK AND s.unit_id=t.unit_id $targetWhere";
     }
     $fullTarget=$target?($targetId<0&&$targetId>=-1000000000?' AND j.id='.(-$targetId):' AND FALSE'):'';
+    if($pageKeys!==null)$fullTarget=' AND '.$limitIds('j.id',$full);
     if(lful_read_ready($db))$parts[]="SELECT -j.id,j.unit_id,s.NO_INDUK,s.id,NULL,s.NAMA,s.NO_induk_diknas,s.KELAS,s.master_kelas_id,j.source_date,j.incoming,j.outgoing,IF(j.incoming>0,'masuk','keluar'),CONCAT('Legacy · ',COALESCE(j.source_operator,'Tidak tercatat')),'Histori Legacy',CONCAT('legacy:',j.unit_id,':',LOWER(HEX(COALESCE(j.source_operator,'')))),'legacy',0 FROM legacy_full_journals j JOIN siswa s ON s.id=j.student_id AND s.unit_id=j.unit_id JOIN legacy_full_batches b ON b.id=j.batch_id AND b.unit_id=j.unit_id WHERE b.state='completed' $fullTarget";
     $opTarget=$target?($targetId<-1000000000?' AND j.id='.(-1000000000-$targetId):' AND FALSE'):'';
+    if($pageKeys!==null)$opTarget=' AND '.$limitIds('j.id',$op);
     if(lop_ready($db))$parts[]=mh_savings_account_source($operatorEvidence).$opTarget;
     $union=implode(' UNION ALL ',$parts);
     return hp_sql($db,"(SELECT x.*,x.current_class_id master_kelas_id,mk.jenis rombel_jenis,mk.nama_custom rombel_nama,mk.tingkat,mk.kode_rombel,mk.is_placeholder FROM ($union) x LEFT JOIN master_kelas mk ON mk.id=x.current_class_id AND mk.unit_id=x.unit_id)");

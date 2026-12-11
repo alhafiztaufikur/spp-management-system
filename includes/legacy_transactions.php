@@ -16,8 +16,8 @@ function lt_events(mysqli $db,int $id,?array $payment=null): array {
     $p=$payment??lop_payment_model($db,$id)['legacy'];$rows=[];
     $identity=['id'=>-1000000000-$id,'NAMA'=>$p['NAMA'],'NO_INDUK'=>$p['NO_INDUK'],'unit_id'=>$p['unit_id']];
     $audits=hp_rows($db,"SELECT a.*,u.nama actor_name,u.username actor_username,u.role actor_role FROM legacy_op_audit a LEFT JOIN admin u ON u.id=a.actor_id WHERE a.entity_type IN ('payment','payment_request') AND a.entity_id=? ORDER BY a.created_at,a.id",[$id]);
-    $evidence=payment_time_index($db)[$p['unit_id'].'|'.$p['source_id'].'|'.$p['row_key']]??[];
-    unset($evidence['override_precision']);$initial=$p['source_date'];
+    $evidence=payment_time_receipt_evidence($db,[['unit_id'=>$p['unit_id'],'source_id'=>$p['source_id'],'row_key'=>$p['row_key']]])[$p['unit_id'].'|'.$p['source_id'].'|'.$p['row_key']];
+    $initial=$p['source_date'];
     foreach($audits as $a)if($a['entity_type']==='payment'){$initial=json_decode($a['before_data'],true)['source_date'];break;}
     $time=payment_time_resolve($initial,$evidence);
     $rows[]=['id'=>0,'unit_id'=>$p['unit_id'],'action'=>'created','actor_name'=>$p['source_operator']?:'Tidak tercatat','actor_username'=>'','actor_role'=>'legacy_source','occurred_at'=>$time['payment_datetime'],'time_precision'=>$time['time_precision'],'before_snapshot'=>null,'after_snapshot'=>lf_json(['payment'=>$identity]),'note'=>'Catatan pembayaran dari sumber Legacy; waktu pembuatan sumber tidak tercatat.','reconstructed'=>true];

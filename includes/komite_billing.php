@@ -59,17 +59,19 @@ function komite_sync_placement(mysqli $db, int $placementId): int {
     return $created;
 }
 
-function komite_set_start_month(mysqli $db, int $placementId, string $month): bool {
+function komite_set_start_month(mysqli $db, int $placementId, string $month, bool $sync = true): bool {
     if (!in_array($month,['01','02','03','04','05','06','07','08','09','10','11','12'],true)) throw new RuntimeException('Bulan mulai tagihan Komite tidak valid.');
     $stmt=$db->prepare('SELECT sta.id,sta.no_induk,sta.komite_mulai_bulan,ta.label FROM siswa_tahun_ajaran sta JOIN tahun_ajaran ta ON ta.id=sta.tahun_ajaran_id WHERE sta.id=? FOR UPDATE');
     $stmt->bind_param('i',$placementId);$stmt->execute();$placement=$stmt->get_result()->fetch_assoc();$stmt->close();
     if (!$placement) throw new RuntimeException('Penempatan siswa tidak ditemukan.');
     // Start controls filling gaps; it does not erase existing obligations or credit.
-    $stmt=$db->prepare('UPDATE siswa_tahun_ajaran SET komite_mulai_bulan=? WHERE id=?');
-    $stmt->bind_param('si',$month,$placementId);$stmt->execute();$stmt->close();
-    komite_sync_placement($db,$placementId);
-    $changed=$placement['komite_mulai_bulan']!==$month;
-    if($changed)spp_write_audit($db,null,$placement['no_induk'],'ubah_mulai_komite',['penempatan_id'=>$placementId,'mulai'=>$placement['komite_mulai_bulan']],['penempatan_id'=>$placementId,'mulai'=>$month],1);
+    $changed = $placement['komite_mulai_bulan'] !== $month;
+    if ($changed) {
+        $stmt=$db->prepare('UPDATE siswa_tahun_ajaran SET komite_mulai_bulan=? WHERE id=?');
+        $stmt->bind_param('si',$month,$placementId);$stmt->execute();$stmt->close();
+        spp_write_audit($db,null,$placement['no_induk'],'ubah_mulai_komite',['penempatan_id'=>$placementId,'mulai'=>$placement['komite_mulai_bulan']],['penempatan_id'=>$placementId,'mulai'=>$month],1);
+    }
+    if ($sync) komite_sync_placement($db,$placementId);
     return $changed;
 }
 
@@ -106,6 +108,7 @@ function komite_bill(mysqli $db, string $noInduk, string $month, string $year, b
     $paidSql = $forUpdate ? '0' : "COALESCE((SELECT SUM(bk.nominal) FROM bayar_komite bk WHERE bk.tagihan_komite_id=tk.id" . $exclude . "),0)";
     $sql = "SELECT tk.*,{$paidSql} paid FROM tagihan_komite tk WHERE tk.no_induk=? AND tk.bulan=? AND tk.tahun=? AND tk.status='open' LIMIT 1";
     if ($forUpdate) $sql .= ' FOR UPDATE';
+    elseif (($_SERVER['REQUEST_METHOD']??'')==='GET') $sql=hp_sql($db,$sql);
     $stmt=$db->prepare($sql); $stmt->bind_param('sss',$noInduk,$month,$year);$stmt->execute();
     $bill=$stmt->get_result()->fetch_assoc();$stmt->close();
     if ($bill && $forUpdate) {

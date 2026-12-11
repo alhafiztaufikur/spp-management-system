@@ -37,7 +37,7 @@ const password=fs.readFileSync(process.env.SPP_TEST_ADMIN_PASSWORD_FILE,'utf8').
    assert.equal((await post({action:'save',messages:{[keys[0]]:{format:'rich_text',html:'<p>'+('a'.repeat(2001))+'</p>'}}})).status(),400);
    await choose(1);await page.locator('#parent-message').fill('Pesan lama khusus.');
    await choose(0);await page.locator('#parent-message').fill('Pengingat kegiatan '+scope+' & pembayaran.');
-   await page.locator('#parent-message').focus();await page.keyboard.press('Control+a');await page.getByRole('button',{name:'Tebal',exact:true}).click();assert.ok(await page.locator('#parent-message').evaluate(e=>!!e.querySelector('b,strong')));
+   await page.locator('#parent-message').focus();await page.keyboard.press('Control+a');await page.locator('[data-section=closing]').getByRole('button',{name:'Tebal',exact:true}).click();assert.ok(await page.locator('#parent-message').evaluate(e=>!!e.querySelector('b,strong')));
    await page.locator('#parent-copy').click();await page.locator('#copy-recipient-search').fill(keys[1].split('|')[1]);await page.locator('#copy-select-all').check();assert.equal(await page.locator('#copy-selected-count').innerText(),'3 penerima dipilih');
    await page.locator('#copy-apply').click();await page.waitForURL('**&preview=1');await page.getByRole('link',{name:'Kembali ke penyusunan',exact:true}).click();await page.locator('#parent-message').waitFor();
    await choose(1);assert.equal(await page.locator('#parent-message').innerText(),'Pengingat kegiatan '+scope+' & pembayaran.');

@@ -91,7 +91,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
   const addForm = document.getElementById('class-rombel-form');
   if (addForm) {
-    addForm.open = new URLSearchParams(location.search).has('edit');
+    addForm.open = location.hash === '#class-rombel-form' || new URLSearchParams(location.search).has('edit');
     document.querySelectorAll('[data-open-class-form]').forEach(link => link.addEventListener('click', event => {
       event.preventDefault();
       activateTab('manage', false);
@@ -110,7 +110,11 @@ document.addEventListener('DOMContentLoaded', function () {
       if (!form) return;
       records.forEach(row => {
         const checked = !!checkboxFor(row)?.checked;
-        row.querySelector('[data-psb-target]').disabled = !checked;
+        const target = row.querySelector('[data-psb-target]');
+        if (target.disabled === checked) {
+          target.disabled = !checked;
+          if (checked) window.enhanceSppDropdown?.(target);
+        }
         row.classList.toggle('is-selected', checked);
       });
       const count = selected().length;

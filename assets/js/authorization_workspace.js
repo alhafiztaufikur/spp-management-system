@@ -9,7 +9,7 @@
     const filter=JSON.parse(root.dataset.exportFilter);filter.kind.sort();filter.status.sort();
     const context=JSON.stringify([root.dataset.exportAccount,root.dataset.exportScope,filter]);
     const storageKey='spp.authorization.pdf.selection.v2';let choices=new Set();
-    function restore(){choices=new Set();try{const saved=JSON.parse(sessionStorage.getItem(storageKey)||'null');if(saved?.context===context&&Array.isArray(saved.choices))choices=new Set(saved.choices.filter(key=>/^(pembayaran|tabungan_masuk|tabungan_keluar)\|[1-3]\|[1-9]\d*$/.test(key)));}catch{}}
+    function restore(){choices=new Set();try{const saved=JSON.parse(sessionStorage.getItem(storageKey)||'null');if(saved?.context===context&&Array.isArray(saved.choices))choices=new Set(saved.choices.filter(key=>/^(pembayaran|tabungan_masuk|tabungan_keluar)\|[1-3]\|-?[1-9]\d*$/.test(key)));}catch{}}
     restore();
     const key=box=>box.dataset.source+'|'+box.dataset.unit+'|'+box.dataset.id;
     function sync(){
@@ -32,7 +32,7 @@
     if(index<0||index>=cards.length)return;
     selected=index;const card=cards[index];const version=++generation;controller?.abort();controller=new AbortController();
     cards.forEach((e,i)=>{e.classList.toggle('is-selected',i===index);if(i===index)e.setAttribute('aria-current','true');else e.removeAttribute('aria-current');});nav();
-    if(push)history.pushState(null,'',card.href);
+    if(push&&card.href!==location.href)history.pushState(null,'',card.href);
     detail.setAttribute('aria-busy','true');detail.replaceChildren(Object.assign(document.createElement('p'),{textContent:'Memuat detail transaksi…',className:'auth-muted'}));
     try{
       const params=new URLSearchParams({source:card.dataset.source,id:card.dataset.id,unit_id:card.dataset.unit,view:root.dataset.view});

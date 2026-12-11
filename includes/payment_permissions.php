@@ -19,7 +19,7 @@ function payment_print_allowed(int $unit, int $owner = 0, bool $deleted = false)
 }
 
 /** Ownership is immutable: the first creation event, never the mutable payment operator. */
-function payment_capabilities(mysqli $db, array $payment, ?array $events = null, bool $deleted = false, ?array $pending = null): array
+function payment_capabilities(mysqli $db, array $payment, ?array $events = null, bool $deleted = false, ?array $pending = null, ?bool $isOut=null): array
 {
     $id=(int)($payment['id']??0);
     $events ??= payment_activity_for_payments($db,[$id])[$id]??[];
@@ -32,7 +32,7 @@ function payment_capabilities(mysqli $db, array $payment, ?array $events = null,
     $pending ??= function_exists('transaction_authorization_schema_ready') && transaction_authorization_schema_ready($db) ? (transaction_authorization_pending_for_payments($db,[$id])[$id]??[]) : [];
     $mutable=$allowed && !$deleted && $scope!==0 && in_array($role,['super_admin','admin','kasir'],true)
         && (int)($payment['payment_link_version']??0)===1 && !$pending;
-    require_once __DIR__.'/student_out.php';$out=!empty(sout_student($db,(string)($payment['NO_INDUK']??''),false,$unit)['is_out']);if($out)$mutable=false;
+    require_once __DIR__.'/student_out.php';$out=$isOut??!empty(sout_student($db,(string)($payment['NO_INDUK']??''),false,$unit)['is_out']);if($out)$mutable=false;
     $reason='';
     if (!$allowed) $reason=$owner>0 ? 'Transaksi milik '.(($creator['actor_name']??'')?:'akun lain').'. Hanya detail dan riwayat aktivitas yang dapat dilihat.' : 'Pemilik tidak tercatat. Hanya Super Admin yang dapat melakukan tindakan.';
     elseif($deleted) $reason='Transaksi dihapus. Arsip hanya untuk dilihat.';

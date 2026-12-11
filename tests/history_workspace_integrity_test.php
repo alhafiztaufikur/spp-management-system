@@ -54,5 +54,19 @@ try{
     lf_query($db,"INSERT INTO legacy_op_audit(unit_id,actor_id,entity_type,entity_id,request_key,reason,before_data,after_data) VALUES(1,1,'payment',?,?,'QA clock evidence',?,?)",[$fixtures[1]['id'],hash('sha256',random_bytes(32)),lf_json(['source_date'=>null]),lf_json(['source_date'=>'2026-11-01 00:00:00','_time_precision'=>'datetime'])]);
     $p['source_date']='2026-11-01 00:00:00';payment_time_invalidate($db);$bounded=payment_time_records($db,[$p]);hwi_same($bounded[$p['unit_id'].'|'.$p['source_id'].'|'.$p['row_key']],payment_time_record($db,$p),'Applied date/precision correction agrees with full clock reader');
     foreach(['super_admin','admin'] as $role){$_SESSION['admin_role']=$role;foreach([true,false] as $out){$caps=lt_capabilities($db,['NO_INDUK'=>$nis,'unit_id'=>1],null,false,$out);hwi_check($caps['can_edit']===!$out&&$caps['can_delete']===!$out,'OUT capability policy preserved');}hwi_check(!lt_capabilities($db,['NO_INDUK'=>$nis,'unit_id'=>1],['status'=>'pending'],false,false)['can_edit'],'Pending authorization blocks edits');hwi_check(!lt_capabilities($db,['NO_INDUK'=>$nis,'unit_id'=>1],null,true,false)['can_print'],'Deleted receipt cannot print');}
+    $legacyId=$fixtures[1]['id'];
+    $before=lop_record($db,'payment',$legacyId);
+    lf_query($db,'UPDATE legacy_op_payments SET cancelled=1 WHERE id=?',[$legacyId]);
+    lf_query($db,"INSERT INTO legacy_op_audit(unit_id,actor_id,entity_type,entity_id,request_key,reason,before_data,after_data)
+        VALUES(1,1,'payment',?,?,'QA archive evidence',?,?)",[$legacyId,hash('sha256',random_bytes(32)),lf_json($before),lf_json(array_replace($before,['cancelled'=>1]))]);
+    $archiveId=-1000000000-$legacyId;
+    $operators=[lful_operator_key(1,'QA Operator')];
+    foreach(['2026/2027'=>100.0,'2027/2028'=>200.0] as $archiveYear=>$amount){
+        $archive=registration_detail($db,$archiveId,1,'deleted',$operators,archiveYear:$archiveYear);
+        $receipt=$archive['transactions'][$archiveId];
+        hwi_check((float)$archive['deleted_amount']===$amount&&(float)$receipt['jumlah']===$amount,'Cancelled mixed receipt stays allocated to its own DU year');
+        hwi_check(!$receipt['capabilities']['can_edit']&&!$receipt['capabilities']['can_print'],'Cancelled Legacy DU is read-only');
+    }
+    hwi_reject(fn()=>registration_detail($db,$archiveId,1,'deleted',[lful_operator_key(1,'Other QA operator')],archiveYear:'2026/2027'),'Other source operator does not match the archived receipt');
     echo "PASS $checks grouping, clocks, candidates, identity and permission checks; fixtures rolled back.\n";
 }finally{$db->rollback();}

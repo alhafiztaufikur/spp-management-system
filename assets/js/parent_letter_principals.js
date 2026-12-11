@@ -1,16 +1,14 @@
-(() => {
+function initParentLetterPrincipals() {
   'use strict';
   const card = document.querySelector('.letter-list-card');
-  if (!card) return;
+  if (!card || card.dataset.signersReady) return;
+  card.dataset.signersReady = 'true';
   const panels = [...card.querySelectorAll('[data-letter-signer]')];
-  const printLinks = [...card.querySelectorAll('.letter-actions a,.letter-action-cell a')];
-  const originalLinks = new Map(printLinks.map(link => [link, link.getAttribute('href')]));
+  const originalLinks = new WeakMap();
   const printBlocks = new Set();
-  function blockPrint(role, blocked) {
-    if (blocked) printBlocks.add(role);
-    else printBlocks.delete(role);
-    card.dataset.principalBusy = String(printBlocks.size > 0);
-    printLinks.forEach(link => {
+  function refreshPrintLinks() {
+    card.querySelectorAll('.letter-actions a,.letter-action-cell a').forEach(link => {
+      if (!originalLinks.has(link)) originalLinks.set(link, link.getAttribute('href'));
       if (printBlocks.size) {
         link.removeAttribute('href');
         link.setAttribute('aria-disabled', 'true');
@@ -20,7 +18,15 @@
       }
     });
   }
-  document.addEventListener('click', event => {
+  function blockPrint(role, blocked) {
+    if (blocked) printBlocks.add(role);
+    else printBlocks.delete(role);
+    card.dataset.principalBusy = String(printBlocks.size > 0);
+    refreshPrintLinks();
+    card.dispatchEvent(new Event('spp:parent-print-state'));
+  }
+  card.addEventListener('spp:parent-print-links', refreshPrintLinks);
+  card.addEventListener('click', event => {
     if (printBlocks.size && event.target instanceof Element && event.target.closest('#print-selected,.letter-actions a,.letter-action-cell a')) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -188,4 +194,6 @@
       }
     });
   });
-})();
+}
+document.addEventListener('spp:letter-content', initParentLetterPrincipals);
+initParentLetterPrincipals();

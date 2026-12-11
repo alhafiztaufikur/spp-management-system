@@ -230,7 +230,7 @@
     select.addEventListener('change',()=>instance.sync());select.addEventListener('input',()=>instance.sync());select.addEventListener('focus',()=>button.focus({preventScroll:true}));select.addEventListener('invalid',e=>{e.preventDefault();button.setAttribute('aria-invalid','true');button.focus();});select.form?.addEventListener('reset',()=>setTimeout(()=>instance.sync(),0));new MutationObserver(()=>instance.sync()).observe(select,{childList:true,subtree:true,attributes:true,characterData:true});enhanced.set(select,instance);instances.add(instance);['value','selectedIndex'].forEach(key=>{const descriptor=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,key);if(descriptor?.get&&descriptor?.set)Object.defineProperty(select,key,{configurable:true,get(){return descriptor.get.call(this);},set(value){descriptor.set.call(this,value);instance.sync();}});});summary();
   }
   window.sppSelectedValues=select=>!select?[]:Array.from(select.selectedOptions).some(o=>o.value==='*')?Array.from(select.options).filter(o=>o.value!=='*'&&!o.disabled&&!(o.parentElement.tagName==='OPTGROUP'&&o.parentElement.disabled)).map(o=>o.value):Array.from(select.selectedOptions).map(o=>o.value);
-  function enhance(select){if(select.hasAttribute('data-native-select')||enhanced.has(select))return;if(select.hasAttribute('data-filter-multiple')&&select.multiple){enhanceMulti(select);return;}if(select.multiple||select.size>1)return;const wrap=document.createElement('span');wrap.className='spp-select';select.before(wrap);wrap.append(select);identify(wrap,select);select.classList.add('spp-select-native');select.tabIndex=-1;
+  function enhance(select, activateDeferred = false){if(select.hasAttribute('data-native-select')||enhanced.has(select)||(!activateDeferred&&select.hasAttribute('data-defer-dropdown')))return;if(select.hasAttribute('data-filter-multiple')&&select.multiple){enhanceMulti(select);return;}if(select.multiple||select.size>1)return;const wrap=document.createElement('span');wrap.className='spp-select';select.before(wrap);wrap.append(select);identify(wrap,select);select.classList.add('spp-select-native');select.tabIndex=-1;
     const button=document.createElement('button');button.type='button';button.className='field-input spp-select-trigger';preservePointerFocus(button);const caption=document.createElement('span');caption.className='spp-select-caption';button.append(caption);button.insertAdjacentHTML('beforeend',icon);wrap.append(button);
     const label=controlLabel(select);
     const panel=document.createElement('div');panel.id='spp-select-menu-'+(++sequence);panel.className='spp-dropdown-panel';panel.hidden=true;panel.tabIndex=-1;panel.setAttribute('role','dialog');panel.setAttribute('aria-label',label);wrap.append(panel);let menuSignature='',validationShown=false;const signature=()=>select.outerHTML+'|'+select.value;
@@ -257,9 +257,35 @@
     new MutationObserver(sync).observe(menu,{attributes:true,attributeFilter:['hidden'],childList:true});
     new MutationObserver(sync).observe(owner,{attributes:true,attributeFilter:['class']});owner.addEventListener('click',()=>queueMicrotask(sync));decorate();
   }
-  function scan(){document.querySelectorAll('select').forEach(enhance);document.querySelectorAll('.du-bill-selector').forEach(o=>{const b=o.querySelector('.du-selector-trigger'),m=o.querySelector('.du-selector-menu');if(b&&m)enhanceLegacy(o,b,m,()=>!m.hidden,'.du-selector-option');});document.querySelectorAll('[data-class-picker]').forEach(o=>{const b=o.querySelector('[data-class-picker-button]'),m=o.querySelector('[data-class-picker-panel]');if(b&&m)enhanceLegacy(o,b,m,()=>!m.hidden,'[data-class-picker-option]');});document.querySelectorAll('.payment-year-picker').forEach(o=>{const b=o.querySelector('.payment-year-select'),m=o.querySelector('.payment-year-options');if(b&&m)enhanceLegacy(o,b,m,()=>o.classList.contains('is-open'),'.payment-year-option');});}
+  function scan(){document.querySelectorAll('select').forEach(select=>enhance(select));document.querySelectorAll('.du-bill-selector').forEach(o=>{const b=o.querySelector('.du-selector-trigger'),m=o.querySelector('.du-selector-menu');if(b&&m)enhanceLegacy(o,b,m,()=>!m.hidden,'.du-selector-option');});document.querySelectorAll('[data-class-picker]').forEach(o=>{const b=o.querySelector('[data-class-picker-button]'),m=o.querySelector('[data-class-picker-panel]');if(b&&m)enhanceLegacy(o,b,m,()=>!m.hidden,'[data-class-picker-option]');});document.querySelectorAll('.payment-year-picker').forEach(o=>{const b=o.querySelector('.payment-year-select'),m=o.querySelector('.payment-year-options');if(b&&m)enhanceLegacy(o,b,m,()=>o.classList.contains('is-open'),'.payment-year-option');});}
   window.syncSppDropdowns=()=>{scan();instances.forEach(i=>{if(i.select.isConnected)i.sync();else{if(active===i)close();i.panel.remove();instances.delete(i);}});};window.syncOtherFeePickers=window.syncSppDropdowns;
-  document.addEventListener('DOMContentLoaded',()=>{scan();let scheduled=false;new MutationObserver(mutations=>{if(mutations.every(m=>m.target.closest?.('.spp-dropdown-panel,.spp-select')))return;if(!scheduled){scheduled=true;queueMicrotask(()=>{scheduled=false;window.syncSppDropdowns();});}}).observe(document.body,{childList:true,subtree:true});document.addEventListener('pointerdown',e=>{if(active&&!window.sppFloatingPanels.contains(active.panel,e.target)&&!active.button.contains(e.target))close();});document.addEventListener('keydown',e=>{if(e.key==='Escape'&&active){e.preventDefault();close(true);}});document.addEventListener('focusin',e=>{if(active&&!window.sppFloatingPanels.contains(active.panel,e.target)&&!active.button.contains(e.target)&&!active.owner?.contains(e.target))close();});window.addEventListener('resize',()=>{if(active)position(active.panel,active.button);});window.addEventListener('scroll',e=>{if(active&&!active.panel.contains(e.target))position(active.panel,active.button);},true);
-    document.addEventListener('pointerdown',()=>instances.forEach(i=>i.sync()),true);document.addEventListener('focusin',()=>instances.forEach(i=>i.sync()),true);
+  window.enhanceSppDropdown = select => enhance(select, true);
+  document.addEventListener('DOMContentLoaded',()=>{
+    scan();
+    const scopedWorkspace = ['master-classes','master-spp'].includes(document.body.dataset.readableWorkspace);
+    const studentDesktop = document.documentElement.classList.contains('student-data-page')
+      ? window.matchMedia('(min-width: 901px)') : null;
+    let scheduled=false;
+    new MutationObserver(mutations=>{
+      if(mutations.every(m=>m.target.closest?.('.spp-dropdown-panel,.spp-select,#liveClock')))return;
+      if(scopedWorkspace && !mutations.some(m=>[...m.addedNodes,...m.removedNodes].some(node=>node.nodeType===Node.ELEMENT_NODE)))return;
+      if(!scheduled){scheduled=true;queueMicrotask(()=>{scheduled=false;window.syncSppDropdowns();});}
+    }).observe(document.body,{childList:true,subtree:true});
+    document.addEventListener('pointerdown',e=>{if(active&&!window.sppFloatingPanels.contains(active.panel,e.target)&&!active.button.contains(e.target))close();});
+    document.addEventListener('keydown',e=>{if(e.key==='Escape'&&active){e.preventDefault();close(true);}});
+    document.addEventListener('focusin',e=>{if(active&&!window.sppFloatingPanels.contains(active.panel,e.target)&&!active.button.contains(e.target)&&!active.owner?.contains(e.target))close();});
+    window.addEventListener('resize',()=>{if(active)position(active.panel,active.button);});
+    window.addEventListener('scroll',e=>{
+      // The floating panel already tracks its anchor in requestAnimationFrame.
+      if(active&&!studentDesktop?.matches&&!active.panel.contains(e.target))position(active.panel,active.button);
+    },{capture:true,passive:true});
+    const syncOnInteraction = event => {
+      if (scopedWorkspace) {
+        const select = event.target.closest?.('.spp-select')?.querySelector('select');
+        if (select) enhanced.get(select)?.sync();
+      } else instances.forEach(instance => instance.sync());
+    };
+    document.addEventListener('pointerdown',syncOnInteraction,true);
+    document.addEventListener('focusin',syncOnInteraction,true);
   });
 })();

@@ -5,6 +5,28 @@ require_once __DIR__.'/payment_return.php';
 require_once __DIR__.'/authorization_presentation.php';
 require_once __DIR__.'/payment_period.php';
 
+const PAYMENT_HISTORY_PAGE_SIZES = [10, 25, 50];
+const PAYMENT_HISTORY_DEFAULT_PAGE_SIZE = 25;
+
+function payment_history_dates(array $input): array
+{
+    $read = static function (string $key) use ($input): ?DateTimeImmutable {
+        $value = $input[$key] ?? '';
+        if ($value === '') return null;
+        if (!is_string($value) || !preg_match('/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/D', $value)
+            || !($date = spp_date_value($value)) || $value < '1000-01-01' || $value >= '9999-12-31') {
+            throw new InvalidArgumentException('Tanggal riwayat tidak valid.');
+        }
+        return $date;
+    };
+    $today = new DateTimeImmutable('today', new DateTimeZone('Asia/Jakarta'));
+    $single = $read('tanggal');
+    $start = $read('tanggal_awal') ?? $single ?? $today->modify('first day of this month');
+    $end = $read('tanggal_akhir') ?? $single ?? $today;
+    if ($start > $end) [$start, $end] = [$end, $start];
+    return [$start->format('Y-m-d'), $end->format('Y-m-d'), $end->modify('+1 day')->format('Y-m-d 00:00:00')];
+}
+
 function payment_history_money($value): string { return 'Rp '.number_format((float)$value,abs((float)$value-round((float)$value))>.00001?2:0,',','.'); }
 function payment_history_class($raw): string { $raw=trim((string)$raw);$year=function_exists('lop_alumni_year')?lop_alumni_year($raw):null;return $year?'Alumni'.$year:($raw?:'Tidak tercatat'); }
 function payment_history_period(array $p): string

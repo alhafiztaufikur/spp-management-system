@@ -66,11 +66,16 @@ foreach([1,2,3] as $unit){
     foreach([40000,60000] as $paid)$pay(0,['biaya_lain_tagihan_id'=>[$bill['id']],'biaya_lain_nominal'=>[$paid]]);
     rp_assert((float)other_fee_bill_find($koneksi,(int)$bill['id'],$nis)['sisa']===0.0,'Nonrecurring installments regressed');
     // Same-level transfer follows active rombel while the paid receipt retains its original class.
+    $saveStudentEdit=static function(array $fields)use($session):array {
+        [, $html]=rp_http($session['id'],'siswa/daftar.php?edit='.$fields['id']);
+        $fields['student_version']=spp_test_student_edit_version($html);
+        return rp_http($session['id'],'siswa/daftar.php',$fields);
+    };
     [, $html]=rp_http($session['id'],'siswa/daftar.php?edit='.$studentId);$editStudent=array_replace(rp_fields($html,'no_induk'),$studentPost,['aksi'=>'update','id'=>$studentId,'master_kelas_id'=>$classes[$first.'B']['id']]);
-    rp_http($session['id'],'siswa/daftar.php',$editStudent);
+    $saveStudentEdit($editStudent);
     $roster=promotion_roster($koneksi,(int)$placement['tahun_ajaran_id'],$first);$member=array_values(array_filter($roster,fn($r)=>$r['NO_INDUK']===$nis))[0]??null;
     rp_assert($member&&$member['kelas_label']===$first.'B','Transfer not visible under new rombel');rp_assert($koneksi->query("SELECT kelas_rombel_snapshot FROM bayar WHERE id=$pid")->fetch_row()[0]===$first.'A','Receipt history rewritten');
-    $editStudent['master_kelas_id']=$target['id'];rp_http($session['id'],'siswa/daftar.php',$editStudent);
+    $editStudent['master_kelas_id']=$target['id'];$saveStudentEdit($editStudent);
     $years=$koneksi->query("SELECT p.*,y.label FROM siswa_tahun_ajaran p JOIN tahun_ajaran y ON y.id=p.tahun_ajaran_id WHERE p.no_induk='$nis' ORDER BY y.label")->fetch_all(MYSQLI_ASSOC);
     rp_assert(count($years)===2&&$years[1]['label']===class_next_academic_year_label($placement['label']),'Data Siswa promotion did not create next year');
     $targetYear=(int)$years[1]['tahun_ajaran_id'];$nextLevel=$first+1;
@@ -79,14 +84,14 @@ foreach([1,2,3] as $unit){
     $blocked=false;try{promotion_context($koneksi,$targetYear);}catch(Throwable $e){$blocked=true;}rp_assert($blocked,'Future year can be promoted again');
     // Return to PSB with payment and future placement. No correction checks or cancellation.
     $beforeBills=$koneksi->query("SELECT id,nominal_tagihan,status FROM tagihan_komite WHERE no_induk='$nis' ORDER BY id")->fetch_all(MYSQLI_ASSOC);
-    $editStudent['master_kelas_id']=$psb;$editStudent['psb']=500000;rp_http($session['id'],'siswa/daftar.php',$editStudent);
+    $editStudent['master_kelas_id']=$psb;$editStudent['psb']=500000;$saveStudentEdit($editStudent);
     $psbStudent=$koneksi->query("SELECT * FROM siswa WHERE id=$studentId")->fetch_assoc();rp_assert($psbStudent['KELAS']==='0'&&(int)$psbStudent['asal_psb']===1,'Direct regular to PSB blocked');
     rp_assert($beforeBills===$koneksi->query("SELECT id,nominal_tagihan,status FROM tagihan_komite WHERE no_induk='$nis' ORDER BY id")->fetch_all(MYSQLI_ASSOC),'PSB transition changed old bills');
     rp_assert((int)$koneksi->query("SELECT COUNT(*) FROM siswa_tahun_ajaran WHERE no_induk='$nis' AND status='aktif'")->fetch_row()[0]===0,'PSB retains active regular placement');
     [$code]=rp_http($session['id'],'siswa/koreksi_psb.php',['csrf_token'=>$session['csrf'],'_operational_unit'=>$unit]);rp_assert($code===410,'Retired correction endpoint active');
-    $editStudent['master_kelas_id']=$out;rp_http($session['id'],'siswa/daftar.php',$editStudent);$row=$koneksi->query("SELECT * FROM siswa WHERE id=$studentId")->fetch_assoc();rp_assert($row['KELAS']==='OUT'&&!(int)$row['is_active'],'Out not archived');
+    $editStudent['master_kelas_id']=$out;$saveStudentEdit($editStudent);$row=$koneksi->query("SELECT * FROM siswa WHERE id=$studentId")->fetch_assoc();rp_assert($row['KELAS']==='OUT'&&!(int)$row['is_active'],'Out not archived');
     [, $html]=rp_http($session['id'],'siswa/daftar.php?kelas='.$out);rp_assert(str_contains($html,$studentName),'Out filter hides member');
-    $editStudent['master_kelas_id']=$custom['id'];rp_http($session['id'],'siswa/daftar.php',$editStudent);$row=$koneksi->query("SELECT * FROM siswa WHERE id=$studentId")->fetch_assoc();rp_assert($row['KELAS']==='CUSTOM'&&(int)$row['is_active']===1,'Custom restore failed');
+    $editStudent['master_kelas_id']=$custom['id'];$saveStudentEdit($editStudent);$row=$koneksi->query("SELECT * FROM siswa WHERE id=$studentId")->fetch_assoc();rp_assert($row['KELAS']==='CUSTOM'&&(int)$row['is_active']===1,'Custom restore failed');
     rp_assert((int)$koneksi->query("SELECT COUNT(*) FROM siswa_tahun_ajaran WHERE no_induk='$nis' AND status='aktif'")->fetch_row()[0]===0,'Custom has academic placement');
     [, $html]=rp_http($session['id'],'tabungan/riwayat.php?nis='.$nis);rp_assert(str_contains($html,$studentName),'Custom absent from savings');
     foreach(['masuk'=>75000,'keluar'=>25000] as $action=>$amount){
@@ -100,7 +105,7 @@ foreach([1,2,3] as $unit){
     // Keep a regular student with debt and several history rows for browser checks.
     $browserNis='95'.$unit.$suffix;$browserPost=array_replace($studentPost,['no_induk'=>$browserNis,'nama'=>'Browser Payment QA '.$unit,'master_kelas_id'=>$psb,'psb'=>500000]);rp_http($session['id'],'siswa/daftar.php',$browserPost);
     $browserId=(int)$koneksi->query("SELECT id FROM siswa WHERE NO_INDUK='$browserNis'")->fetch_row()[0];rp_assert($browserId>0,'Browser student creation');
-    $browserPost=array_replace($browserPost,['aksi'=>'update','id'=>$browserId,'master_kelas_id'=>$source['id']]);rp_http($session['id'],'siswa/daftar.php',$browserPost);
+    $browserPost=array_replace($browserPost,['aksi'=>'update','id'=>$browserId,'master_kelas_id'=>$source['id']]);$saveStudentEdit($browserPost);
     for($i=0;$i<3;$i++)$pay(125000,['no_induk'=>$browserNis]);
     // Exercise the Master Kelas POST route separately from the Data Siswa route.
     $menuNis='96'.$unit.$suffix;$menuPost=array_replace($studentPost,['no_induk'=>$menuNis,'nama'=>'Menu Promotion QA '.$unit]);rp_http($session['id'],'siswa/daftar.php',$menuPost);

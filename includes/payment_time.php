@@ -117,10 +117,13 @@ function payment_time_record(mysqli $db,array $p): array {
     return payment_time_resolve($p['source_date'],$e)+['updated_at'=>$e['updated_at']??null];
 }
 
-/** Read clocks and applied corrections only for the requested receipt identities. */
-function payment_time_records(mysqli $db,array $payments): array {
+/** Read clock evidence only for the requested receipt identities. */
+function payment_time_receipt_evidence(mysqli $db,array $payments): array {
     if(!$payments)return [];$keys=[];$ids=[];$evidence=[];
-    foreach($payments as $p){$key=$p['unit_id'].'|'.$p['source_id'].'|'.$p['row_key'];$keys[(int)$p['unit_id']][(int)$p['source_id']][$p['row_key']]=true;$ids[(int)$p['unit_id']][]=-$p['id']-1000000000;$evidence[$key]=[];}
+    foreach($payments as $p){
+        $key=$p['unit_id'].'|'.$p['source_id'].'|'.$p['row_key'];$keys[(int)$p['unit_id']][(int)$p['source_id']][$p['row_key']]=true;$evidence[$key]=[];
+        if(($p['id']??0)<-1000000000)$ids[(int)$p['unit_id']][]=-$p['id']-1000000000;
+    }
     foreach($keys as $unit=>$sources)foreach($sources as $source=>$rows)foreach(array_chunk(array_keys($rows),500) as $chunk){
         $marks=implode(',',array_fill(0,count($chunk),'?'));
         foreach(hp_rows($db,"SELECT r.unit_id,r.source_id,r.row_key,r.raw_data FROM legacy_finance_rows r WHERE r.unit_id=? AND r.source_id=? AND r.source_table='bayar' AND r.row_key IN ($marks) AND EXISTS(SELECT 1 FROM legacy_full_batches b WHERE b.unit_id=r.unit_id AND b.source_id=r.source_id AND b.state='completed')",array_merge([$unit,$source],$chunk)) as $row){
@@ -136,7 +139,13 @@ function payment_time_records(mysqli $db,array $payments): array {
             elseif(($before['source_date']??null)!==($after['source_date']??null))$evidence[$key]['override_precision']=empty($after['source_date'])?'none':'datetime';
         }
     }
-    $out=[];foreach($payments as $p){$key=$p['unit_id'].'|'.$p['source_id'].'|'.$p['row_key'];$out[$key]=payment_time_resolve($p['source_date'],$evidence[$key])+['updated_at'=>$evidence[$key]['updated_at']??null];}return $out;
+    return $evidence;
+}
+
+function payment_time_records(mysqli $db,array $payments): array {
+    $evidence=payment_time_receipt_evidence($db,$payments);$out=[];
+    foreach($payments as $p){$key=$p['unit_id'].'|'.$p['source_id'].'|'.$p['row_key'];$out[$key]=payment_time_resolve($p['source_date'],$evidence[$key])+['updated_at'=>$evidence[$key]['updated_at']??null];}
+    return $out;
 }
 
 /** Preserve real midnight: precision is explicit, never guessed from a formatted zero. */

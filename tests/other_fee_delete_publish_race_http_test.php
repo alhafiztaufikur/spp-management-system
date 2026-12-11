@@ -22,6 +22,7 @@ if ($seed === '') throw new RuntimeException('Sandi latihan belum tersedia.');
 
 session_start();
 require_once __DIR__ . '/../koneksi.php';
+require_once __DIR__ . '/../includes/biaya_lain.php';
 if (DB_NAME !== $database || $koneksi->query('SELECT DATABASE()')->fetch_row()[0] !== $database) {
     throw new RuntimeException('Koneksi CLI tidak menuju clone audit.');
 }
@@ -90,6 +91,8 @@ try {
     $student = $koneksi->query('SELECT NO_INDUK FROM siswa WHERE is_active=1 ORDER BY NO_INDUK LIMIT 1')->fetch_row();
     race_assert((bool)$student, 'Siswa latihan tidak tersedia.');
     $nis = (string)$student[0];
+    $version = other_fee_master_version(lf_one($koneksi,'SELECT * FROM master_biaya_lain WHERE id=?',[$masterId]));
+    $delete = ['aksi'=>'hapus','id'=>$masterId,'csrf_token'=>$csrf[1],'_operational_unit'=>'1','expected_master'=>$version];
 
     // Connection A follows the publisher's lock order and keeps its new bill uncommitted.
     $koneksi->begin_transaction();
@@ -104,7 +107,7 @@ try {
     race_assert($billId > 0, 'Fixture tagihan belum tersimpan dalam transaksi.');
 
     // Connection B is the actual HTTP delete endpoint. Keep it in flight until it waits for A.
-    $body = http_build_query(['aksi' => 'hapus', 'id' => $masterId, 'csrf_token' => $csrf[1]]);
+    $body = http_build_query($delete);
     $pending = stream_socket_client('tcp://127.0.0.1:' . $port, $errno, $error, 5);
     race_assert(is_resource($pending), 'Tidak dapat membuka koneksi HTTP paralel: ' . $error);
     stream_set_timeout($pending, 15);
@@ -145,15 +148,14 @@ try {
         'Balapan hapus/penerbitan meninggalkan tagihan tanpa master.');
     $rejected = race_http($base . '/master_biaya_lain.php', null, $cookies);
     race_assert($rejected['status'] === 200
-        && str_contains($rejected['body'], 'Master sudah dipakai pada transaksi'),
+        && str_contains($rejected['body'], 'Master memiliki tagihan, transaksi, atau catatan audit.'),
         'Penghapusan yang ditolak tidak memberi alasan kepada pengguna.');
 
     // Once the newly published bill is removed, the same endpoint must still delete an unused master.
     $stmt = $koneksi->prepare('DELETE FROM tagihan_biaya_lain WHERE id=?');
     $stmt->bind_param('i', $billId); $stmt->execute(); $stmt->close();
     $billId = 0;
-    $ordinaryDelete = race_http($base . '/master_biaya_lain.php',
-        ['aksi' => 'hapus', 'id' => $masterId, 'csrf_token' => $csrf[1]], $cookies);
+    $ordinaryDelete = race_http($base . '/master_biaya_lain.php', $delete, $cookies);
     race_assert($ordinaryDelete['status'] === 302, 'Penghapusan master tanpa tagihan gagal HTTP.');
     $stmt = $koneksi->prepare('SELECT COUNT(*) FROM master_biaya_lain WHERE id=?');
     $stmt->bind_param('i', $masterId); $stmt->execute();

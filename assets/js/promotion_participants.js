@@ -1,11 +1,23 @@
 /* Monitoring selections are intentionally independent of the promotion form. */
 document.addEventListener('DOMContentLoaded',()=>{
   const root=document.querySelector('[data-participants]');if(!root)return;
+  const disclosure=root.closest('details');
+  const start=()=>{
+    if(!disclosure.open)return;
+    disclosure.removeEventListener('toggle',start);
+    initializePromotionParticipants(root,disclosure);
+  };
+  if(disclosure.open)start();
+  else disclosure.addEventListener('toggle',start);
+});
+
+function initializePromotionParticipants(root,disclosure){
   const model=JSON.parse(root.querySelector('[data-participants-data]').textContent),rows=model.rows;
   const byId=new Map(rows.map(r=>[String(r.id),r])),nodes=new Map([...root.querySelectorAll('[data-participant]')].map(el=>[el.dataset.participant,el]));
+  const searchText=rows.map(r=>(r.nama+' '+r.nis+' '+r.diknas+' '+r.rombel).toLocaleLowerCase('id-ID'));
   const selected=new Set(),search=root.querySelector('[data-participants-search]'),size=root.querySelector('[data-participants-size]'),pageCheck=root.querySelector('[data-participants-page-check]');
-  const disclosure=document.getElementById('participants-disclosure'),toggle=disclosure.querySelector(':scope>summary'),form=document.getElementById('participants-export-form');
-  let page=1,filtered=rows,visible=[],menu=null,opener=null;const text=(tag,value)=>Object.assign(document.createElement(tag),{textContent:String(value)});
+  const toggle=disclosure.querySelector(':scope>summary'),form=document.getElementById('participants-export-form');
+  let page=1,filtered=rows,visible=rows,menu=null,opener=null;const text=(tag,value)=>Object.assign(document.createElement(tag),{textContent:String(value)});
   function closeMenu(focus=false){if(!menu)return;const old=menu;menu=null;old.panel.hidden=true;window.sppFloatingPanels?.hide(old.panel);old.button.setAttribute('aria-expanded','false');if(focus)old.button.focus();}
   const scroll=root.querySelector('.participants-table-scroll');
   scroll?.addEventListener('scroll',()=>{if(!menu)return;const area=scroll.getBoundingClientRect(),button=menu.button.getBoundingClientRect();if(button.bottom<=area.top||button.top>=area.bottom||button.right<=area.left||button.left>=area.right)closeMenu();},{passive:true});
@@ -15,9 +27,10 @@ document.addEventListener('DOMContentLoaded',()=>{
     const count=visible.filter(r=>selected.has(String(r.id))).length;pageCheck.checked=visible.length>0&&count===visible.length;pageCheck.indeterminate=count>0&&count<visible.length;pageCheck.disabled=visible.length===0;
   }
   function render(){
-    closeMenu();const term=search.value.trim().toLocaleLowerCase('id-ID');filtered=rows.filter(r=>(r.nama+' '+r.nis+' '+r.diknas+' '+r.rombel).toLocaleLowerCase('id-ID').includes(term));
+    closeMenu();const term=search.value.trim().toLocaleLowerCase('id-ID');filtered=term?rows.filter((_,index)=>searchText[index].includes(term)):rows;
+    const previous=visible;
     const per=Number(size.value),pages=Math.max(1,Math.ceil(filtered.length/per));page=Math.max(1,Math.min(page,pages));visible=filtered.slice((page-1)*per,page*per);
-    nodes.forEach(el=>el.hidden=true);visible.forEach((r,i)=>{const el=nodes.get(String(r.id));el.hidden=false;el.querySelector('[data-participant-number]').textContent=(page-1)*per+i+1;});
+    previous.forEach(r=>nodes.get(String(r.id)).hidden=true);visible.forEach((r,i)=>{const el=nodes.get(String(r.id));el.hidden=false;el.querySelector('[data-participant-number]').textContent=(page-1)*per+i+1;});
     const empty=root.querySelector('[data-participants-empty]');empty.hidden=filtered.length>0;empty.querySelector('td').textContent=rows.length?'Tidak ada peserta yang cocok dengan pencarian.':'Tidak ada peserta pada tahun dan tingkat ini.';
     root.querySelector('[data-participants-count]').textContent='Menampilkan '+(filtered.length?(page-1)*per+1:0)+'–'+Math.min(page*per,filtered.length)+' dari '+filtered.length+' siswa';
     const nav=root.querySelector('[data-participants-pages]');nav.replaceChildren();
@@ -53,6 +66,8 @@ document.addEventListener('DOMContentLoaded',()=>{
     for(const [label,value] of [['Tahun Penempatan',model.source_year],['Tingkat Asal','Kelas '+model.level],['Rombel Penempatan',r.rombel],['Tingkat Saat Ini',r.current_level],['Rombel Aktif',r.current_rombel],['Status Penempatan',r.status],['Kenaikan',r.process],['Rombel Tujuan',r.target+(r.target_note?' · '+r.target_note:'')]]){const div=document.createElement('div');div.append(text('dt',label),text('dd',value));dl.append(div);}dialog.showModal();
   }
   root.querySelector('[data-participants-detail-close]').addEventListener('click',()=>dialog.close());dialog.addEventListener('close',()=>opener?.focus());dialog.addEventListener('click',e=>{if(e.target===dialog){const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close();}});
-  disclosure.addEventListener('toggle',()=>{toggle.setAttribute('aria-expanded',String(disclosure.open));if(!disclosure.open)closeMenu();const url=new URL(location.href);disclosure.open?url.searchParams.set('show_participants','1'):url.searchParams.delete('show_participants');history.replaceState(null,'',url);});
+  function syncDisclosure(){toggle.setAttribute('aria-expanded',String(disclosure.open));if(!disclosure.open)closeMenu();const url=new URL(location.href);disclosure.open?url.searchParams.set('show_participants','1'):url.searchParams.delete('show_participants');history.replaceState(null,'',url);}
+  disclosure.addEventListener('toggle',syncDisclosure);
+  syncDisclosure();
   render();
-});
+}

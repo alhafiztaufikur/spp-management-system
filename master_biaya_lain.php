@@ -45,15 +45,22 @@ if ($section === 'roster') {
 $feeModes = ['berulang'=>'Berulang', 'tidak_berulang'=>'Tidak Berulang'];
 if (ofb_manual_ready($koneksi)) $feeModes['input_manual'] = 'Input Manual';
 
-function master_amount($value): float {
-    if ($value === null || $value === '') return 0.0;
-    return (float)str_replace(['.', ','], ['', '.'], (string)$value);
+function master_assert_version(mysqli $db, array $master): void {
+    if (lf_reserved_master($db,(int)$master['id'])) {
+        throw new DomainException('Tunggakan Legacy dikelola melalui peninjauan per siswa.');
+    }
+    $version = $_POST['expected_master'] ?? null;
+    if (!is_string($version) || !hash_equals(other_fee_master_version($master), $version)) {
+        throw new DomainException('Master biaya sudah berubah. Muat ulang formulir dan periksa kembali.');
+    }
 }
 
-function master_redirect(): void {
+function master_redirect(int $editId = 0): void {
     $tab=$_POST['master_tab']??$_GET['master_tab']??'aktif';if(!is_string($tab)||!in_array($tab,['aktif','nonaktif','hapus'],true))$tab='aktif';
     $page = (int)($_POST['page'] ?? $_GET['page'] ?? 1);
-    header('Location: '.page_url('master_biaya_lain.php', ['master_tab'=>$tab], $page).'#daftar-master-biaya');
+    $query = ['master_tab'=>$tab];
+    if ($editId) $query['edit'] = $editId;
+    header('Location: '.page_url('master_biaya_lain.php', $query, $page).($editId ? '#form-master-biaya' : '#daftar-master-biaya'));
     exit;
 }
 
@@ -64,14 +71,16 @@ if ($section !== 'usage') {
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    if (!hash_equals($_SESSION['csrf_master_biaya_lain'], (string)($_POST['csrf_token'] ?? ''))) {
+    $csrf = $_POST['csrf_token'] ?? null;
+    if (!is_string($csrf) || !hash_equals($_SESSION['csrf_master_biaya_lain'], $csrf)) {
         $_SESSION['flash'] = ['type' => 'error', 'msg' => 'Permintaan tidak valid atau sesi telah kedaluwarsa.'];
         master_redirect();
     }
     $aksi = $_POST['aksi'] ?? '';
-    $legacyMasterId=(int)($_POST['master_id']??$_POST['id']??0);
-    if(lf_reserved_master($koneksi,$legacyMasterId)){
-        $_SESSION['flash']=['type'=>'error','msg'=>'Tunggakan Legacy dikelola melalui peninjauan per siswa.'];
+    $rawId = $aksi === 'terbitkan_tagihan' ? ($_POST['master_id'] ?? null) : ($_POST['id'] ?? null);
+    $id = $aksi === 'tambah' ? 0 : filter_var($rawId, FILTER_VALIDATE_INT, ['options'=>['min_range'=>1]]);
+    if (!is_string($aksi) || !in_array($aksi,['tambah','update','toggle','hapus','terbitkan_tagihan'],true) || $id === false) {
+        $_SESSION['flash']=['type'=>'error','msg'=>'Aksi atau master biaya tidak valid. Muat ulang halaman.'];
         master_redirect();
     }
 
@@ -80,77 +89,80 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $targets = master_publish_ids('target_ids', []);
             $expected = master_publish_ids('expected_student_ids');
             if(!is_string($_POST['target']??null)||!is_string($_POST['expected_master']??null))throw new RuntimeException('Formulir penerbitan tidak valid.');
-            $koneksi->begin_transaction();$result=other_fee_publish($koneksi,(int)($_POST['master_id']??0),$_POST['target'],$targets,$_POST['expected_master'],$expected);$koneksi->commit();
+            $koneksi->begin_transaction();$result=other_fee_publish($koneksi,$id,$_POST['target'],$targets,$_POST['expected_master'],$expected);$koneksi->commit();
             $_SESSION['flash']=['type'=>'success','msg'=>$result['created'].' tagihan diterbitkan; '.$result['skipped'].' siswa sudah memiliki tagihan master ini.'];
         }catch(Throwable $error){$koneksi->rollback();$_SESSION['flash']=['type'=>'error','msg'=>$error instanceof mysqli_sql_exception?'Penerbitan gagal. Muat ulang dan coba lagi.':$error->getMessage()];}
         master_redirect();
     }
 
     if ($aksi === 'tambah' || $aksi === 'update') {
-        $id = (int)($_POST['id'] ?? 0);
-        $nama = is_string($_POST['nama'] ?? null) ? trim($_POST['nama']) : '';
-        $isActive = isset($_POST['is_active']) ? 1 : 0;
-        if(legacy_finance_ready($koneksi)&&preg_match('/^Tunggakan Legacy(?:\s|[·:]|$)/iu',$nama)){
-            $_SESSION['flash']=['type'=>'error','msg'=>'Nama Tunggakan Legacy khusus untuk pengesahan melalui Import Legacy.'];master_redirect();
-        }
-        $jenis=$_POST['jenis_pembayaran']??'berulang';
-        if(!is_string($jenis)||!isset($feeModes[$jenis])){$_SESSION['flash']=['type'=>'error','msg'=>'Jenis pembayaran tidak valid.'];master_redirect();}
-        $manual = $jenis === 'input_manual';
-        $nominal = $manual ? 0.0 : master_amount($_POST['nominal'] ?? 0);
+        try {
+            $nama = is_string($_POST['nama'] ?? null) ? trim($_POST['nama']) : '';
+            if ($nama === '' || mb_strlen($nama) > 100) throw new DomainException('Nama biaya wajib diisi dan maksimal 100 karakter.');
+            if (legacy_finance_ready($koneksi) && preg_match('/^Tunggakan Legacy(?:\s|[?:]|$)/iu',$nama)) {
+                throw new DomainException('Nama Tunggakan Legacy khusus untuk pengesahan melalui Import Legacy.');
+            }
+            $jenis = $_POST['jenis_pembayaran'] ?? 'berulang';
+            if (!is_string($jenis) || !isset($feeModes[$jenis])) throw new DomainException('Jenis pembayaran tidak valid.');
+            $isActive = isset($_POST['is_active']) ? 1 : 0;
+            $manual = $jenis === 'input_manual';
+            $nominal = $manual ? 0 : ofb_input_cents($_POST['nominal'] ?? '0');
+            $unit = unit_active_id();
+            $current = null;
 
-        if ($nama === '' || mb_strlen($nama) > 100) {
-            $_SESSION['flash'] = ['type' => 'error', 'msg' => 'Nama biaya wajib diisi dan maksimal 100 karakter.'];
-            master_redirect();
-        }
-        $hasPendingColumn = (int)$koneksi->query("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='master_biaya_lain' AND COLUMN_NAME='legacy_tariff_pending'")->fetch_row()[0] === 1;
-        $pendingMaster = $aksi === 'update' && $id > 0 && $hasPendingColumn
-            && lf_one($koneksi,'SELECT id FROM master_biaya_lain WHERE id=? AND legacy_tariff_pending=1',[$id]);
-        if ($manual && $pendingMaster) {
-            $_SESSION['flash'] = ['type'=>'error','msg'=>'Tetapkan tarif master Legacy sebelum mengubah jenis pembayaran.'];
-            master_redirect();
-        }
-        $tariffPending = $nominal === 0.0 && $isActive === 0 && $pendingMaster;
-        if (!$manual && $nominal <= 0 && !$tariffPending) {
-            $_SESSION['flash'] = ['type' => 'error', 'msg' => 'Nominal biaya harus lebih dari Rp 0.'];
-            master_redirect();
-        }
+            if ($aksi === 'update') {
+                $koneksi->query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+                $koneksi->begin_transaction();
+                $current = lf_one($koneksi,'SELECT * FROM master_biaya_lain WHERE id=? AND unit_id=? FOR UPDATE',[$id,$unit]);
+                if (!$current) throw new DomainException('Master biaya tidak ditemukan.');
+                master_assert_version($koneksi,$current);
+            }
 
-        $stmtDuplikat = $koneksi->prepare('SELECT id FROM master_biaya_lain WHERE LOWER(nama) = LOWER(?) AND id <> ? LIMIT 1');
-        $stmtDuplikat->bind_param('si', $nama, $id);
-        $stmtDuplikat->execute();
-        $duplikat = $stmtDuplikat->get_result()->fetch_assoc();
-        $stmtDuplikat->close();
+            $pending = !empty($current['legacy_tariff_pending']);
+            if ($manual && $pending) throw new DomainException('Tetapkan tarif master Legacy sebelum mengubah jenis pembayaran.');
+            if (!$manual && $nominal === 0 && !($pending && !$isActive)) {
+                throw new DomainException('Nominal biaya harus lebih dari Rp 0.');
+            }
+            if (lf_one($koneksi,'SELECT id FROM master_biaya_lain WHERE unit_id=? AND LOWER(nama)=LOWER(?) AND id<>? LIMIT 1',[$unit,$nama,$id])) {
+                throw new DomainException('Nama biaya tersebut sudah tersedia di master.');
+            }
 
-        if ($duplikat) {
-            $_SESSION['flash'] = ['type' => 'error', 'msg' => 'Nama biaya tersebut sudah tersedia di master.'];
-            master_redirect();
-        }
+            $flashType = 'success';
+            if ($aksi === 'tambah') {
+                ofb_write($koneksi,'INSERT INTO master_biaya_lain(nama,nominal,is_active,jenis_pembayaran) VALUES(?,?,?,?)',
+                    [$nama,ofb_money($nominal),$isActive,$jenis]);
+                $message = "Biaya $nama berhasil ditambahkan.";
+            } else {
+                $clearPending = $nominal > 0 && array_key_exists('legacy_tariff_pending',$current);
+                ofb_write($koneksi,'UPDATE master_biaya_lain SET nama=?,nominal=?,is_active=?,jenis_pembayaran=?'
+                    .($clearPending ? ', legacy_tariff_pending=0' : '').' WHERE id=? AND unit_id=?',
+                    [$nama,ofb_money($nominal),$isActive,$jenis,$id,$unit]);
 
-        if ($aksi === 'tambah') {
-            $stmt = $koneksi->prepare('INSERT INTO master_biaya_lain (nama, nominal, is_active,jenis_pembayaran) VALUES (?, ?, ?,?)');
-            $stmt->bind_param('sdis', $nama, $nominal, $isActive,$jenis);
-            $berhasil = $stmt->execute();
-            $stmt->close();
-            $_SESSION['flash'] = $berhasil
-                ? ['type' => 'success', 'msg' => "Biaya $nama berhasil ditambahkan."]
-                : ['type' => 'error', 'msg' => 'Master biaya gagal ditambahkan.'];
-        } else {
-            if ($id <= 0) master_redirect();
-            $clearPending=$nominal>0&&$hasPendingColumn;
-            $stmt = $koneksi->prepare('UPDATE master_biaya_lain SET nama = ?, nominal = ?, is_active = ?,jenis_pembayaran=?'.($clearPending?',legacy_tariff_pending=0':'').' WHERE id = ?');
-            $stmt->bind_param('sdisi', $nama, $nominal, $isActive, $jenis, $id);
-            $berhasil = $stmt->execute();
-            $stmt->close();
-            $_SESSION['flash'] = $berhasil
-                ? ['type' => 'success', 'msg' => "Biaya $nama berhasil diperbarui. Transaksi lama tetap memakai tarif sebelumnya."]
-                : ['type' => 'error', 'msg' => 'Master biaya gagal diperbarui.'];
+                $message = "Biaya $nama berhasil diperbarui.";
+                if ($jenis === 'tidak_berulang' && $nominal > 0) {
+                    $result = other_fee_update_issued_tariff($koneksi,$id,$unit,$nominal);
+                    $message .= ' '.$result['updated'].' tagihan diperbarui.';
+                    if ($result['skipped']) {
+                        $flashType = 'warning';
+                        $message .= ' '.$result['skipped'].' tagihan dilewati karena pembayaran yang diterima melebihi tarif baru.';
+                    }
+                }
+                $koneksi->commit();
+            }
+            $_SESSION['flash'] = ['type'=>$flashType,'msg'=>$message];
+        } catch (Throwable $error) {
+            if ($aksi === 'update') $koneksi->rollback();
+            $duplicate = $error instanceof mysqli_sql_exception && $error->getCode() === 1062;
+            if (!$duplicate && !($error instanceof DomainException)) error_log('Penyimpanan Master Biaya Lain: '.$error->getMessage());
+            $_SESSION['flash'] = ['type'=>'error','msg'=>$duplicate ? 'Nama biaya tersebut sudah tersedia di master.'
+                : ($error instanceof DomainException ? $error->getMessage() : 'Master biaya gagal disimpan. Muat ulang dan coba lagi.')];
+            master_redirect($aksi === 'update' ? $id : 0);
         }
         master_redirect();
     }
 
     if ($aksi === 'toggle') {
-        $id = (int)($_POST['id'] ?? 0);
-        $targetStatus = (string)($_POST['target_active'] ?? '');
+        $targetStatus = $_POST['target_active'] ?? null;
         if (!in_array($targetStatus, ['0', '1'], true)) {
             $_SESSION['flash'] = ['type' => 'error', 'msg' => 'Status tujuan master biaya tidak valid. Muat ulang halaman.'];
             master_redirect();
@@ -160,7 +172,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $stmt = $koneksi->prepare('SELECT * FROM master_biaya_lain WHERE id=? FOR UPDATE');
             $stmt->bind_param('i', $id); $stmt->execute();
             $current = $stmt->get_result()->fetch_assoc(); $stmt->close();
-            if (!$current) throw new RuntimeException('Master biaya tidak ditemukan.');
+            if (!$current) throw new DomainException('Master biaya tidak ditemukan.');
+            master_assert_version($koneksi,$current);
             if($targetStatus&&$current['jenis_pembayaran']!=='input_manual'&&(float)$current['nominal']<=0)throw new DomainException('Isi tarif positif sebelum mengaktifkan master ini.');
             if ((int)$current['is_active'] === (int)$targetStatus) {
                 $koneksi->commit();
@@ -180,13 +193,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     if ($aksi === 'hapus') {
-        $id = (int)($_POST['id'] ?? 0);
         try {
             $koneksi->query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
             $koneksi->begin_transaction();
             // Penerbitan mengambil kunci master sebelum membuat tagihan. Hapus harus
             // mengambil kunci yang sama sebelum menghitung relasi dan menghapus.
-            $stmt = $koneksi->prepare('SELECT id FROM master_biaya_lain WHERE id=? FOR UPDATE');
+            $stmt = $koneksi->prepare('SELECT * FROM master_biaya_lain WHERE id=? FOR UPDATE');
             $stmt->bind_param('i', $id); $stmt->execute();
             $master = $stmt->get_result()->fetch_assoc(); $stmt->close();
             if (!$master) {
@@ -195,10 +207,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 master_redirect();
             }
 
-            $usage=other_fee_master_usage($koneksi,$id)[0]??null;
-            if (!$usage || !$usage['can_delete']) {
+            master_assert_version($koneksi,$master);
+            if (!other_fee_deletable($koneksi,$id)) {
                 $koneksi->commit();
-                $_SESSION['flash'] = ['type' => 'error', 'msg' => 'Master sudah dipakai pada transaksi dan tidak dapat dihapus. Nonaktifkan agar tidak muncul di pembayaran baru.'];
+                $_SESSION['flash'] = ['type' => 'error', 'msg' => 'Master memiliki tagihan, transaksi, atau catatan audit. Gunakan Nonaktifkan untuk menghentikan pemakaian baru.'];
             } else {
                 $stmt = $koneksi->prepare('DELETE FROM master_biaya_lain WHERE id=?');
                 $stmt->bind_param('i', $id); $stmt->execute(); $stmt->close();
@@ -207,7 +219,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         } catch (Throwable $error) {
             try { $koneksi->rollback(); } catch (Throwable $ignored) {}
-            $_SESSION['flash'] = ['type' => 'error', 'msg' => 'Master biaya gagal dihapus karena masih dipakai atau data berubah.'];
+            $_SESSION['flash'] = ['type' => 'error', 'msg' => $error instanceof DomainException ? $error->getMessage() : 'Master biaya gagal dihapus karena masih dipakai atau data berubah.'];
         }
         master_redirect();
     }
@@ -215,7 +227,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 function master_publish_ids(string $name, ?array $default = null): array {
     $json = $_POST[$name.'_json'] ?? null;
-    $ids = $json === null || $json === '' ? ($_POST[$name] ?? $default) : (is_string($json) ? json_decode($json, false, 8) : null);
+    $ids = $json === null || $json === '' ? ($_POST[$name] ?? $default)
+        : (is_string($json) && strlen($json) <= 1000000 ? json_decode($json, false, 8) : null);
     if (!is_array($ids) || !array_is_list($ids)) throw new RuntimeException('Formulir penerbitan tidak valid.');
     return $ids;
 }
@@ -232,13 +245,13 @@ $perPage = 25;
 $masterRows = [];
 $masterPage = 1;
 $masterPages = 1;
-$detailsReady = $section === 'usage';
+$detailsReady = $section === 'usage' || ($_GET['rincian'] ?? null) === '1';
 try {
     $koneksi->begin_transaction(MYSQLI_TRANS_START_READ_ONLY | MYSQLI_TRANS_START_WITH_CONSISTENT_SNAPSHOT);
     $masterCounts = master_tab_counts($koneksi);
     $masterTotal = $masterCounts[$masterTab] ?? 0;
     if ($masterTab === 'hapus' && $detailsReady) {
-        $deletable = array_values(array_filter(other_fee_master_usage($koneksi, orderByName: true), static fn($row) => $row['can_delete']));
+        $deletable = other_fee_deletable($koneksi);
         $masterTotal = count($deletable);
     }
     $masterPages = total_pages($masterTotal, $perPage);
@@ -261,26 +274,31 @@ try {
     http_response_code(503);
     exit('Pemakaian master biaya belum dapat dibaca.');
 }
-if ($detailsReady) {
+if ($section === 'usage') {
     header('Content-Type: text/html; charset=utf-8');
     require __DIR__.'/includes/other_fee_master_list.php';
     exit;
 }
 
 $editData = null;
-$editId = (int)($_GET['edit'] ?? 0);
-if ($editId > 0) {
+$editId = filter_var($_GET['edit'] ?? null, FILTER_VALIDATE_INT, ['options'=>['min_range'=>1]]);
+if ($editId > 0 && !unit_all_readonly()) {
     if(lf_reserved_master($koneksi,$editId))master_redirect();
     $stmt = $koneksi->prepare('SELECT * FROM master_biaya_lain WHERE id = ?');
     $stmt->bind_param('i', $editId);
     $stmt->execute();
     $editData = $stmt->get_result()->fetch_assoc();
     $stmt->close();
+    if (!$editData) {
+        $_SESSION['flash'] = ['type'=>'error','msg'=>'Master biaya tidak ditemukan pada unit ini.'];
+        master_redirect();
+    }
 }
 
-$activeMasters = unit_all_readonly() ? [] : hp_rows($koneksi, "SELECT * FROM master_biaya_lain WHERE is_active=1 AND jenis_pembayaran='tidak_berulang' ORDER BY nama,id");
+$activeMasters = unit_all_readonly() ? [] : hp_rows($koneksi, "SELECT * FROM master_biaya_lain WHERE is_active=1 AND jenis_pembayaran='tidak_berulang' AND nominal>0 ORDER BY nama,id");
 $activeMasters = array_values(array_filter($activeMasters, static fn($master) => !lf_reserved_master($koneksi, (int)$master['id'])));
 $usageQuery = ['master_tab'=>$masterTab,'scope'=>unit_active_id(),'section'=>'usage','page'=>page_int_param('page')];
+$fallbackQuery = ['master_tab'=>$masterTab,'rincian'=>'1','page'=>$masterPage];
 ?>
 <!DOCTYPE html>
 <html lang="id" data-palette="<?= unit_palette_for_view(isset($reportUnitId) ? (int)$reportUnitId : null) ?>">
@@ -320,15 +338,17 @@ $usageQuery = ['master_tab'=>$masterTab,'scope'=>unit_active_id(),'section'=>'us
         <dl><dt>Biaya Aktif</dt><dd><?= number_format($masterCounts['aktif'], 0, ',', '.') ?></dd></dl>
       </section>
 
+      <?php if (!unit_all_readonly()): ?>
       <div class="fee-panel-grid">
       <div class="main-card master-modern-card master-modern-form fee-panel">
         <div class="card-title-row fee-panel-heading">
-          <div><h2><?= $editData ? 'Edit Master Biaya' : 'Tambah Master Biaya' ?></h2><?php if($editData): ?><p>Perbarui jenis biaya; transaksi lama tetap memakai tarif sebelumnya.</p><?php endif; ?></div>
+          <div><h2><?= $editData ? 'Edit Master Biaya' : 'Tambah Master Biaya' ?></h2><?php if(($editData['jenis_pembayaran'] ?? '') === 'tidak_berulang'): ?><p>Tarif baru berlaku untuk tagihan Tidak Berulang yang masih bersisa.</p><?php endif; ?></div>
         </div>
         <form method="POST" action="master_biaya_lain.php" id="form-master-biaya">
           <input type="hidden" name="master_tab" value="<?= htmlspecialchars($masterTab) ?>"><input type="hidden" name="page" value="<?= $masterPage ?>"><input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION['csrf_master_biaya_lain']) ?>" />
           <input type="hidden" name="aksi" value="<?= $editData ? 'update' : 'tambah' ?>" />
           <input type="hidden" name="id" value="<?= (int)($editData['id'] ?? 0) ?>" />
+          <?php if ($editData): ?><input type="hidden" name="expected_master" value="<?= other_fee_master_version($editData) ?>"><?php endif; ?>
           <div class="fields-grid master-fee-form">
             <div class="field-row">
               <label class="field-label" for="nama-biaya">Nama Biaya</label>
@@ -346,8 +366,8 @@ $usageQuery = ['master_tab'=>$masterTab,'scope'=>unit_active_id(),'section'=>'us
             <div class="field-row" id="fee-amount-row" <?= $manualEdit?'hidden':'' ?>>
               <label class="field-label" for="nominal-biaya">Nominal</label>
               <div class="fee-amount-control"><span aria-hidden="true">Rp</span>
-              <input class="field-input rupiah-input" id="nominal-biaya" name="nominal" inputmode="numeric" <?= $manualEdit?'disabled':'required' ?>
-                placeholder="0" value="<?= $editData && !$manualEdit ? number_format((float)$editData['nominal'], 0, ',', '.') : '' ?>" />
+              <input class="field-input rupiah-input" id="nominal-biaya" name="nominal" inputmode="decimal" <?= $manualEdit?'disabled':'required' ?>
+                placeholder="0" value="<?= $editData && !$manualEdit ? ofb_amount_label($editData['nominal']) : '' ?>" />
               </div>
             </div>
             <label class="master-active-check">
@@ -365,24 +385,25 @@ $usageQuery = ['master_tab'=>$masterTab,'scope'=>unit_active_id(),'section'=>'us
 
       <?php include __DIR__.'/includes/other_fee_publish_ui.php'; ?>
       </div>
+      <?php endif; ?>
 
       <section class="main-card master-modern-card master-modern-list fee-list-panel" id="daftar-master-biaya"
           data-usage-url="<?= htmlspecialchars('master_biaya_lain.php?'.http_build_query($usageQuery), ENT_QUOTES, 'UTF-8') ?>"
-          data-load-usage="<?= $masterRows || $masterTab === 'hapus' ? '1' : '0' ?>">
+          data-load-usage="<?= !$detailsReady && ($masterRows || $masterTab === 'hapus') ? '1' : '0' ?>">
         <div class="card-title-row fee-panel-heading"><h2>Daftar Master Biaya</h2></div>
         <nav class="fee-master-tabs" aria-label="Bagian master biaya">
           <?php foreach (['aktif'=>'Aktif','nonaktif'=>'Nonaktif','hapus'=>'Bisa Dihapus'] as $tab => $label): ?>
             <a href="master_biaya_lain.php?master_tab=<?= $tab ?>#daftar-master-biaya" <?= $masterTab===$tab?'aria-current="page"':'' ?>>
               <?= $label ?><?php if ($tab !== 'hapus' || $masterTab === 'hapus'): ?>
-                <span class="badge-count" <?= $tab === 'hapus' ? 'id="fee-delete-count" hidden' : '' ?>><?= $masterCounts[$tab] ?? '' ?></span>
+                <span class="badge-count" <?= $tab === 'hapus' ? 'id="fee-delete-count"'.($detailsReady?'':' hidden') : '' ?>><?= $tab === 'hapus' && $detailsReady ? $masterTotal : ($masterCounts[$tab] ?? '') ?></span>
               <?php endif; ?>
             </a>
           <?php endforeach; ?>
         </nav>
-        <div class="fee-usage-feedback" <?= $masterRows || $masterTab === 'hapus' ? '' : 'hidden' ?>>
+        <div class="fee-usage-feedback" <?= !$detailsReady && ($masterRows || $masterTab === 'hapus') ? '' : 'hidden' ?>>
           <p id="fee-usage-status" role="status">Memuat rincian pemakaian…</p>
           <button type="button" class="btn btn-ghost btn-sm" id="fee-usage-retry" hidden>Coba Lagi</button>
-          <noscript><a href="<?= htmlspecialchars('master_biaya_lain.php?'.http_build_query($usageQuery), ENT_QUOTES, 'UTF-8') ?>">Muat rincian pemakaian</a></noscript>
+          <noscript><a href="<?= htmlspecialchars('master_biaya_lain.php?'.http_build_query($fallbackQuery), ENT_QUOTES, 'UTF-8') ?>#daftar-master-biaya">Muat rincian pemakaian</a></noscript>
         </div>
         <?php require __DIR__.'/includes/other_fee_master_list.php'; ?>
       </section>
@@ -408,13 +429,6 @@ $usageQuery = ['master_tab'=>$masterTab,'scope'=>unit_active_id(),'section'=>'us
       };
       mode?.addEventListener('change', syncFeeMode);
       if (mode) syncFeeMode();
-      if (nominal) nominal.addEventListener('input', function () {
-        var clean = this.value.replace(/\D/g, '');
-        this.value = clean ? Number(clean).toLocaleString('id-ID') : '';
-      });
-      document.getElementById('form-master-biaya')?.addEventListener('submit', function () {
-        nominal.value = nominal.value.replace(/\./g, '');
-      });
       autoHideFlash();
     });
   </script>

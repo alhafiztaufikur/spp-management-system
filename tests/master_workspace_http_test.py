@@ -51,7 +51,7 @@ for unit in [1, 2, 3]:
     columns = 'KELAS,master_kelas_id,is_active,SPP_PERBULAN,POMG,PSB,DAFTAR_ULANG,tot_du,potong_du,potongan_spp_nominal'
     before = sql(f'SELECT {columns} FROM siswa_data WHERE id={sid}')
     values = form(unit, 'siswa/daftar.php?edit=' + str(sid), 'update')
-    values = {k: v for k, v in values.items() if k in ['id', 'aksi', 'csrf_token', '_operational_unit', 'master_kelas_id', 'no_induk']}
+    values = {k: v for k, v in values.items() if k in ['id', 'aksi', 'csrf_token', 'student_version', '_operational_unit', 'master_kelas_id', 'no_induk']}
     values['nama'] = 'QA Edited Alumni ' + str(unit)
     status, _, _ = request(unit, 'siswa/daftar.php', values)
     check(status == 302, f'Unit {unit} Alumni identity edit redirects')
@@ -59,6 +59,7 @@ for unit in [1, 2, 3]:
     check(sql(f'SELECT {columns} FROM siswa_data WHERE id={sid}') == before, f'Unit {unit} Alumni edit preserves class/status and all fee fields')
     status, body, _ = request(unit, 'siswa/daftar.php?status=archived&q=' + student['nis'])
     check(status == 200 and student['alumni'].encode() in body and b'Riwayat Kelas' in body, f'Unit {unit} Alumni and timeline render')
+    values['student_version'] = form(unit, 'siswa/daftar.php?edit=' + str(sid), 'update')['student_version']
     values['master_kelas_id'] = sql(f'SELECT id FROM master_kelas_data WHERE unit_id={unit} AND tingkat>0 AND is_active=1 LIMIT 1')
     values['nama'] = 'Must not save'
     request(unit, 'siswa/daftar.php', values)
@@ -76,9 +77,10 @@ check(bool(native_id),'Native student CRUD creates a valid regular student')
 before=sql(f'SELECT POMG,DAFTAR_ULANG,tot_du,potong_du FROM siswa_data WHERE id={native_id}')
 check(before.startswith('25000.13\t100000.25'),'Native student master keeps exact fractional values')
 values=form(1,'siswa/daftar.php?edit='+native_id,'update')
-values={k:v for k,v in values.items() if k in ['id','aksi','csrf_token','_operational_unit','master_kelas_id','no_induk']}
+values={k:v for k,v in values.items() if k in ['id','aksi','csrf_token','student_version','_operational_unit','master_kelas_id','no_induk']}
 values['nama']='QA Native Fractional Edited'
 request(1,'siswa/daftar.php',values)
+check(sql(f'SELECT NAMA FROM siswa_data WHERE id={native_id}')==values['nama'],'Native identity update is saved')
 check(sql(f'SELECT POMG,DAFTAR_ULANG,tot_du,potong_du FROM siswa_data WHERE id={native_id}')==before,'Omitted DECIMAL master fields survive partial identity update')
 
 for count in [0, 18, 26, 53]:

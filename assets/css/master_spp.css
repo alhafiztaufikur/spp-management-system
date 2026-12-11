@@ -98,6 +98,7 @@ html:is([data-spp-initial-tab="rates"], :has(#spp-rate-panel:target)) #spp-stude
 .spp-workspace .spp-rate-preview strong{font-size:11px;color:var(--accent);white-space:nowrap;}
 .spp-workspace .promotion-target-field{min-width:0;grid-column:auto;margin:0;}
 .spp-workspace .promotion-target-field .field-input{min-height:34px;height:auto;font-size:10px;padding:7px 8px;}
+.spp-workspace .spp-start-fixed{display:block;padding:7px 8px;font-size:10px;color:var(--text-secondary);}
 .spp-workspace .spp-publish-row .master-status{min-width:0;width:auto;padding:5px 8px;font-size:9px;justify-self:start;grid-column:auto;}
 .spp-workspace .promotion-submit-bar{display:flex;flex-direction:row;align-items:center;gap:12px;padding:14px;position:sticky;bottom:14px;z-index:10;border:1px solid var(--border);border-radius:11px;background:var(--bg-card);box-shadow:0 5px 20px rgba(0,0,0,.04);}
 .spp-workspace .promotion-submit-bar>div{min-width:0;flex:1;}

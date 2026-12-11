@@ -70,8 +70,8 @@ function authorization_history_events(mysqli $db,int $id): array
     $events=payment_activity_for_payments($db,[$id])[$id]??[];
     $s=$db->prepare("SELECT r.*,u.nama,u.username,u.role,v.nama reviewer_name,v.username reviewer_username,v.role reviewer_role
         FROM transaksi_otorisasi r LEFT JOIN admin u ON u.id=r.requested_by LEFT JOIN admin v ON v.id=r.decided_by
-        WHERE COALESCE(r.bayar_id,CAST(JSON_UNQUOTE(JSON_EXTRACT(r.before_snapshot,'$.payment.id')) AS SIGNED))=?");
-    $s->bind_param('i',$id);$s->execute();$requests=$s->get_result()->fetch_all(MYSQLI_ASSOC);$s->close();
+        WHERE r.bayar_id=? OR (r.bayar_id IS NULL AND CAST(JSON_UNQUOTE(JSON_EXTRACT(r.before_snapshot,'$.payment.id')) AS SIGNED)=?)");
+    $s->bind_param('ii',$id,$id);$s->execute();$requests=$s->get_result()->fetch_all(MYSQLI_ASSOC);$s->close();
     foreach($requests as $r){
         $requestAction=$r['action']==='edit'?'request_edit':'request_delete';
         foreach([[$requestAction,$r['requested_at'],$r['request_reason'],false],[$r['status'],$r['decided_at'],$r['decision_note'],true]] as [$action,$time,$note,$decision]){

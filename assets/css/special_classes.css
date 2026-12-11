@@ -33,8 +33,6 @@
 
 .class-summary-grid>.class-create-actions{display:flex;flex-direction:column;gap:10px;align-items:stretch;justify-content:stretch}.class-summary-grid>.class-create-actions>.class-add-shortcut{flex:1;width:100%;margin:0}.class-summary-grid>.class-create-actions>.btn{width:100%;min-height:44px}.sc-source{margin:8px 0;color:var(--text-muted);font-size:12px}.sc-source summary{cursor:pointer}
 
-@media(min-width:1101px){.sc-search{grid-template-columns:minmax(0,1fr) 160px 190px auto}}
-
 @media(max-width:1400px){.class-summary-grid>.class-create-actions{grid-column:1/-1}}
 
 .sc-table-wrap{overflow:visible}.sc-table thead th:first-child{border-top-left-radius:12px}.sc-table thead th:last-child{border-top-right-radius:12px}
@@ -45,7 +43,19 @@
 .sc-menu-panel :is(a,button){display:flex;width:100%;min-height:44px;align-items:center;text-align:left;border:0;background:transparent;color:var(--text-primary);font:inherit;font-size:13px;text-decoration:none;padding:10px 12px;border-radius:7px;cursor:pointer}
 .sc-menu-panel :is(a,button):hover{background:var(--accent-glow)}.sc-menu-panel .sc-menu-delete{color:var(--red)}
 .sc-page-links{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.sc-page-links [aria-disabled]{opacity:.45;cursor:default}.sc-page-links [aria-current]{color:#fff}
-@media(min-width:1101px){.sc-search{grid-template-columns:minmax(0,1fr) 145px 180px 110px auto}}
+@media (min-width: 769px) and (max-width: 1100px) {
+  .sc-search { grid-template-columns: minmax(0, 1fr) minmax(12rem, .7fr); }
+}
+@media (min-width: 1101px) {
+  .sc-search {
+    grid-template-columns: minmax(9rem, 1fr) minmax(10.5rem, .43fr) minmax(12.75rem, .55fr) minmax(7rem, .24fr);
+  }
+  .sc-search > .sc-actions { grid-column: 1 / -1; justify-content: flex-end; }
+}
+@media (min-width: 1440px) {
+  .sc-search { grid-template-columns: minmax(10rem, 1fr) minmax(11rem, .43fr) minmax(13rem, .55fr) minmax(7.5rem, .24fr) max-content; }
+  .sc-search > .sc-actions { grid-column: auto; }
+}
 @media(max-width:700px){.sc-row-actions>.sc-row-menu{flex:0 0 44px}.sc-row-actions>.btn{flex:1}.sc-page-links .btn{padding:9px 10px}}
 
 .legacy-groups .legacy-groups-heading{display:flex;align-items:center;gap:16px;width:100%;margin-bottom:0}

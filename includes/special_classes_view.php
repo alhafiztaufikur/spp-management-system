@@ -1,6 +1,5 @@
 <?php
-require_once __DIR__.'/legacy_class_links.php';
-function sc_e(mixed $v):string{return htmlspecialchars((string)($v??''),ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');}
+require_once __DIR__.'/special_class_members_view.php';
 $scReady=special_classes_ready($koneksi);$scEdit=null;$scDelete=null;$scMembers=null;$scError='';
 $scTransferReady = $scReady && class_transfer_intake_ready($koneksi);
 $scQuery=is_string($_GET['special_q']??null)?mb_substr(trim($_GET['special_q']),0,100):'';
@@ -8,11 +7,14 @@ $scStatus=in_array($_GET['special_status']??'', ['active','inactive','all'],true
 $scOld=$_SESSION['special_old']??[];unset($_SESSION['special_old']);
 if($scReady){
     $scEditId=(int)($_GET['special_edit']??(!empty($customEdit)?$customEdit['id']:0));if($scEditId){$scEdit=class_find($koneksi,$scEditId);if(!$scEdit||class_kind($scEdit)!=='custom'){$scEdit=null;$scError='Kelas khusus tidak ditemukan pada unit ini.';}}
+    if ($scOld && ((int)($scOld['id'] ?? 0) !== (int)($scEdit['id'] ?? 0)
+        || ($scEdit && ($scOld['special_version'] ?? '') !== special_class_version($scEdit)))) {
+        $scOld = [];
+    }
     $scWhere="(mk.jenis IN ('custom','out') OR (mk.tingkat=0 AND UPPER(mk.kode_rombel) REGEXP '^ALUMNI20[0-9]{2}$'))";
     $scKinds=['custom'=>'Kegiatan / Rekening','alumni'=>'Alumni','out'=>'Siswa keluar'];
     if ($scTransferReady) $scKinds['transfer']='Kelas Pindahan';
     $scKind=is_string($_GET['special_kind']??null)&&isset($scKinds[$_GET['special_kind']])?$_GET['special_kind']:'';
-    $scMemberSql=special_class_members_sql($koneksi);
 $scArgs=[];if($scQuery!==''){$scWhere.=' AND (mk.nama_custom LIKE ? OR mk.kode_rombel LIKE ?';$scArgs[]='%'.$scQuery.'%';$scArgs[]='%'.$scQuery.'%';if(lop_ready($koneksi)){$scWhere.=' OR EXISTS(SELECT 1 FROM legacy_op_groups cg WHERE cg.master_kelas_id=mk.id AND cg.unit_id=mk.unit_id AND (cg.code LIKE ? OR cg.aliases LIKE ?))';$scArgs[]='%'.$scQuery.'%';$scArgs[]='%'.$scQuery.'%';}$scWhere.=')';}if($scStatus!=='all'){$scWhere.=' AND mk.is_active=?';$scArgs[]=$scStatus==='active'?1:0;}
     if ($scKind === 'alumni') {
         $scWhere .= " AND mk.tingkat=0 AND UPPER(mk.kode_rombel) REGEXP '^ALUMNI20[0-9]{2}$'";
@@ -24,7 +26,16 @@ $scArgs=[];if($scQuery!==''){$scWhere.=' AND (mk.nama_custom LIKE ? OR mk.kode_r
         if ($scKind === 'custom' && $scTransferReady) $scWhere .= ' AND mk.is_transfer_intake=0';
     }
     $scTotal=(int)special_class_query($koneksi,'SELECT COUNT(*) n FROM master_kelas mk WHERE '.$scWhere,$scArgs)->fetch_assoc()['n'];$scPage=min($scPage,max(1,(int)ceil($scTotal/$scPerPage)));
-    $scRows=special_class_query($koneksi,'SELECT mk.*,(SELECT COUNT(*) FROM (SELECT DISTINCT unit_id,owner_type,id,class_id FROM ('.$scMemberSql.') members_source) members WHERE members.class_id=mk.id AND members.unit_id=mk.unit_id) members FROM master_kelas mk WHERE '.$scWhere.' ORDER BY COALESCE(mk.nama_custom,mk.kode_rombel),mk.id LIMIT '.$scPerPage.' OFFSET '.(($scPage-1)*$scPerPage),$scArgs)->fetch_all(MYSQLI_ASSOC);
+    $scRows=special_class_query($koneksi,'SELECT mk.* FROM master_kelas mk WHERE '.$scWhere.' ORDER BY COALESCE(mk.nama_custom,mk.kode_rombel),mk.id LIMIT '.$scPerPage.' OFFSET '.(($scPage-1)*$scPerPage),$scArgs)->fetch_all(MYSQLI_ASSOC);
+    if ($scRows) {
+        $memberSql = special_class_members_sql($koneksi, array_column($scRows, 'id'));
+        $memberCounts = special_class_query($koneksi, 'SELECT unit_id,class_id,COUNT(DISTINCT owner_type,id) AS members
+            FROM ('.$memberSql.') members_source GROUP BY unit_id,class_id')->fetch_all(MYSQLI_ASSOC);
+        $membersByClass = [];
+        foreach ($memberCounts as $count) $membersByClass[$count['unit_id']][$count['class_id']] = $count['members'];
+        foreach ($scRows as &$class) $class['members'] = $membersByClass[$class['unit_id']][$class['id']] ?? 0;
+        unset($class);
+    }
     if($scRows&&lop_ready($koneksi)){$ids=array_column($scRows,'id');$refs=special_class_query($koneksi,'SELECT master_kelas_id,code FROM legacy_op_groups WHERE master_kelas_id IN ('.implode(',',array_fill(0,count($ids),'?')).') ORDER BY code',$ids)->fetch_all(MYSQLI_ASSOC);foreach($refs as $ref)$scSources[(int)$ref['master_kelas_id']][]=$ref['code'];}
     foreach(['special_delete'=>'scDelete','special_members'=>'scMembers'] as $param=>$var)if(isset($_GET[$param])){$r=class_find($koneksi,(int)$_GET[$param]);if($r&&($param==='special_members'?in_array(class_kind($r),['custom','alumni','out'],true):class_kind($r)==='custom'))$$var=$r;else $scError='Kelas khusus tidak ditemukan pada unit ini.';}
 }
@@ -65,16 +76,7 @@ $scUrl=static fn(array $extra=[]):string=>'master_kelas.php?'.http_build_query(a
 <?php if($scPage>1): ?><a class="btn btn-ghost" rel="prev" href="<?= sc_e($scUrl(['special_page'=>$scPage-1])) ?>">Sebelumnya</a><?php else: ?><span class="btn btn-ghost" aria-disabled="true">Sebelumnya</span><?php endif; ?>
 <?php for($number=$scFirst;$number<=$scLast;$number++): ?><?php if($number===$scPage): ?><span class="btn btn-primary" aria-current="page"><?= $number ?></span><?php else: ?><a class="btn btn-ghost" aria-label="Halaman <?= $number ?>" href="<?= sc_e($scUrl(['special_page'=>$number])) ?>"><?= $number ?></a><?php endif; ?><?php endfor; ?>
 <?php if($scPage<$scPages): ?><a class="btn btn-ghost" rel="next" href="<?= sc_e($scUrl(['special_page'=>$scPage+1])) ?>">Berikutnya</a><?php else: ?><span class="btn btn-ghost" aria-disabled="true">Berikutnya</span><?php endif; ?></div></nav>
-  <?php if($scMembers):
-    $scMemberClass=(int)$scMembers['id'];
-    $scMemberFrom=' FROM (SELECT DISTINCT unit_id,owner_type,id,name,identity,is_active,class_id,batch_id,owner_id FROM ('.$scMemberSql.') source_members) members WHERE class_id=?';
-    $scMemberTotal=(int)special_class_query($koneksi,'SELECT COUNT(*)'.$scMemberFrom,[$scMemberClass])->fetch_row()[0];
-    $scMemberPage=max(1,min((int)($_GET['special_member_page']??1),max(1,(int)ceil($scMemberTotal/25))));
-    $members=special_class_query($koneksi,'SELECT *'.$scMemberFrom.' ORDER BY name,id LIMIT 25 OFFSET '.(($scMemberPage-1)*25),[$scMemberClass])->fetch_all(MYSQLI_ASSOC);
-  ?><section class="sc-member-section" id="special-class-members" aria-labelledby="sc-member-title"><header class="sc-member-heading"><div><span class="sc-member-eyebrow"><?= sc_e($scKinds[class_kind($scMembers)]??'Kelas khusus') ?></span><h3 id="sc-member-title">Anggota <?= sc_e(class_label($scMembers)) ?></h3><p>Daftar siswa dan pemilik rekening dalam kelompok ini.</p></div><span class="sc-member-total"><strong><?= number_format($scMemberTotal,0,',','.') ?></strong> anggota</span><a class="sc-member-close" data-sc-members-close href="<?= sc_e($scUrl()) ?>" aria-label="Tutup daftar anggota">&times;</a></header><div class="sc-member-body">
-  <?php if(lop_ready($koneksi)): $sources=special_class_query($koneksi,'SELECT code,aliases FROM legacy_op_groups WHERE master_kelas_id=? ORDER BY code',[$scMemberClass])->fetch_all(MYSQLI_ASSOC);if($sources): ?><details class="sc-source"><summary>Asal kelompok Legacy</summary><p><?= sc_e(implode(', ',array_column($sources,'code'))) ?></p></details><?php endif;endif; ?>
-  <?php if(!$members): ?><div class="sc-empty"><h4>Belum ada anggota</h4><p>Anggota kelas ini akan tampil di sini.</p></div><?php else: ?><div class="sc-table-wrap"><table class="sc-table sc-members-table"><thead><tr><th>Nama / Identitas</th><th>Jenis</th><th>Status</th><th>Tindakan</th></tr></thead><tbody><?php foreach($members as $member): ?><tr><td data-label="Nama"><div class="sc-member-identity"><span class="sc-member-avatar" aria-hidden="true"><?= sc_e(mb_strtoupper(mb_substr(trim($member['name']),0,1,'UTF-8'),'UTF-8')) ?></span><div><strong><?= sc_e($member['name']) ?></strong><small><?= sc_e($member['identity']) ?></small></div></div></td><td data-label="Jenis"><span class="sc-member-kind"><?= $member['owner_type']==='student'?'Siswa':'Pemilik rekening' ?></span></td><td data-label="Status"><span class="sc-member-state <?= $member['is_active']?'is-active':'is-archived' ?>"><?= $member['is_active']?'Aktif':'Diarsipkan' ?></span></td><td data-label="Tindakan"><a class="btn btn-ghost" href="<?= sc_e($member['owner_type']==='student'?'siswa/daftar.php?edit='.(int)$member['id']:'legacy_accounts.php?'.http_build_query(['batch'=>$member['batch_id'],'class_id'=>$scMemberClass,'owner'=>$member['owner_id']]+$scContext)) ?>"><?= $member['owner_type']==='student'?'Lihat Profil':'Lihat Rekening' ?> <span aria-hidden="true">&nearr;</span></a></td></tr><?php endforeach; ?></tbody></table></div><?php endif; ?>
-  </div><footer class="sc-member-footer"><?php echo pagination_controls($scMemberPage,total_pages($scMemberTotal,25),static fn($target)=>$scUrl(['special_members'=>$scMemberClass,'special_member_page'=>$target]),'Halaman anggota',['data-sc-members'=>'']); ?><nav class="pagination-mobile sc-pagination" aria-label="Halaman anggota"><span>Menampilkan <?= $scMemberTotal?($scMemberPage-1)*25+1:0 ?>&ndash;<?= min($scMemberTotal,$scMemberPage*25) ?> dari <?= number_format($scMemberTotal,0,',','.') ?> anggota &middot; Halaman <?= $scMemberPage ?> dari <?= max(1,(int)ceil($scMemberTotal/25)) ?></span><div class="sc-actions"><?php foreach([-1=>'Sebelumnya',1=>'Berikutnya'] as $delta=>$label): $next=$scMemberPage+$delta;if($next<1||($next-1)*25>=$scMemberTotal)continue; ?><a class="btn btn-ghost" data-sc-members href="<?= sc_e($scUrl(['special_members'=>$scMemberClass,'special_member_page'=>$next])) ?>"><?= $label ?></a><?php endforeach; ?></div></nav><a class="btn btn-ghost" data-sc-members-close href="<?= sc_e($scUrl()) ?>">Tutup Daftar Anggota</a></footer></section><?php endif; ?>
+  <?php if ($scMembers) special_class_members_view($koneksi, $scMembers, $scContext); ?>
   <?php if($scDelete&&!unit_all_readonly()): $usage=special_class_usage($koneksi,(int)$scDelete['id']);if(!$usage){$_SESSION['special_delete']=['id'=>(int)$scDelete['id'],'version'=>special_class_version($scDelete),'expires'=>time()+300,'key'=>bin2hex(random_bytes(32))];} ?>
   <section class="sc-confirm" id="special-delete-confirm" aria-labelledby="special-delete-title"><header class="dialog-heading"><h3 id="special-delete-title"><?= $usage?'Kelas sudah pernah digunakan':'Hapus kelas khusus ini?' ?></h3></header><p><strong><?= sc_e($scDelete['nama_custom']) ?></strong></p><?php if($usage): ?><p>Anggota, histori, atau relasi Legacy masih menggunakan kelas ini. Gunakan Nonaktifkan untuk menghentikan pemilihan baru tanpa menghapus data.</p><div class="sc-actions"><a class="btn btn-ghost" data-sc-back href="<?= sc_e($scUrl()) ?>">Kembali</a><a class="btn btn-primary" href="<?= sc_e($scUrl(['special_edit'=>$scDelete['id']])) ?>">Ubah Status Kelas</a></div><?php else: ?><p>Kelas ini belum digunakan. Penghapusan hanya menghapus master kelas yang ditampilkan.</p><form method="post"><input type="hidden" name="csrf_token" value="<?= sc_e($_SESSION['csrf_master_kelas']) ?>"><input type="hidden" name="aksi" value="hapus_custom"><input type="hidden" name="id" value="<?= (int)$scDelete['id'] ?>"><?php foreach($scContext as $key=>$value): ?><input type="hidden" name="<?= sc_e($key) ?>" value="<?= sc_e($value) ?>"><?php endforeach; ?><input type="hidden" name="delete_token" value="<?= sc_e($_SESSION['special_delete']['key']) ?>"><div class="sc-actions"><a class="btn btn-ghost" data-sc-back href="<?= sc_e($scUrl()) ?>">Batal</a><button class="btn btn-danger">Hapus Kelas Khusus</button></div></form><?php endif; ?></section><?php endif; ?>
   <?php endif; ?>

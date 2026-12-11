@@ -8,10 +8,18 @@ document.addEventListener('DOMContentLoaded',function(){
   }
   const form=document.getElementById('du-rate-form');if(!form)return;
   const inputs=Array.from(form.querySelectorAll('.rupiah-input'));
-  form.addEventListener('input',function(){
-    const dirty=inputs.some(el=>el.value.replace(/[^0-9,]/g,'')!==(el.dataset.savedValue||'').replace(/[^0-9,]/g,''));
-    const message=form.querySelector('[data-du-unsaved]');if(message)message.hidden=!dirty;
-  });
+  const message=form.querySelector('[data-du-unsaved]');
+  function comparableAmount(value){
+    value=value.trim();
+    if(!/^(?:[0-9]+|[0-9]{1,3}(?:\.[0-9]{3})+)(?:,[0-9]{1,2})?$/.test(value))return value;
+    const [whole,fraction='']=value.replace(/\./g,'').split(',');
+    return whole.replace(/^0+(?=\d)/,'')+','+fraction.padEnd(2,'0');
+  }
+  function markUnsaved(){
+    if(message)message.hidden=!inputs.some(el=>comparableAmount(el.value)!==comparableAmount(el.dataset.savedValue||''));
+  }
+  form.addEventListener('input',markUnsaved);
+  markUnsaved();
   const submit=form.querySelector('#du-rate-submit');
   const label=form.querySelector('[data-du-submit-label]');
   if(!submit||!label)return;
@@ -25,6 +33,7 @@ document.addEventListener('DOMContentLoaded',function(){
     label.textContent='Menyimpan tarif dan melengkapi tagihan…';
   });
   window.addEventListener('pageshow',function(){
+    markUnsaved();
     form.removeAttribute('aria-busy');
     submit.disabled=initiallyDisabled;
     label.textContent=savedLabel;

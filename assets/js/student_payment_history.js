@@ -3,11 +3,12 @@
   const root=document.getElementById('student-history');if(!root)return;
   const textControls=document.body.classList.contains('payment-content-plain');
   if(textControls)document.getElementById('sh-detail-close').textContent='Tutup';
-  const $=id=>document.getElementById(id),body=$('payment-history-body'),dialog=$('sh-detail');
+  const $=id=>document.getElementById(id),body=$('payment-history-body'),dialog=$('sh-detail'),detailContent=$('sh-detail-content');
   let rows=[],sort='tanggal',direction=-1,method='',component='',detailController=null,detailGeneration=0,menuTrigger=null;
   const icons={detail:'<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7v1"/>',print:'<path d="M6 9V3h12v6M6 18H3V9h18v9h-3M6 14h12v7H6zM17 12h1"/>'};
   const icon=key=>textControls?'':'<svg viewBox="0 0 24 24" aria-hidden="true">'+(icons[key]||icons.detail)+'</svg>';
   const normalized=value=>String(value??'').toLocaleLowerCase('id-ID');
+  const compareText=new Intl.Collator('id-ID').compare;
   const methodName=value=>normalized(value)==='qris'?'Qris':normalized(value)==='tunai'?'Tunai':normalized(value)==='va'?'VA':String(value||'Tidak tercatat');
   const menu=document.createElement('div');menu.className='sh-menu';menu.hidden=true;menu.setAttribute('role','menu');document.body.append(menu);
   function closeMenu(restore=false){menu.hidden=true;if(menuTrigger){menuTrigger.setAttribute('aria-expanded','false');if(restore&&menuTrigger.isConnected)menuTrigger.focus();}menuTrigger=null;}
@@ -18,7 +19,8 @@
     closeMenu();
     const filtered=rows.filter(r=>(!method||methodName(r.metode)===method)&&(!component||r.components.includes(component)));
     const value=r=>sort==='tanggal'?String(r.tanggal_raw||''):sort==='periode'?Number(r.period_key):sort==='total'?Number(r.total_raw):normalized(r[sort]);
-    filtered.sort((a,b)=>{const x=value(a),y=value(b);return (typeof x==='number'?x-y:x.localeCompare(y,'id-ID'))*direction||(Number(b.id)-Number(a.id));});
+    const sortValues=new Map(filtered.map(row=>[row,value(row)]));
+    filtered.sort((a,b)=>{const x=sortValues.get(a),y=sortValues.get(b);return (typeof x==='number'?x-y:compareText(x,y))*direction||(Number(b.id)-Number(a.id));});
     const fragment=document.createDocumentFragment();
     for(const r of filtered){
       const tr=document.createElement('tr'),date=cell('','history-tanggal');
@@ -48,12 +50,20 @@
   }
   function positionMenu(){if(menu.hidden||!menuTrigger)return;const rect=menuTrigger.getBoundingClientRect(),height=menu.offsetHeight;if(rect.bottom<0||rect.top>innerHeight){closeMenu();return;}menu.style.left=Math.max(8,Math.min(innerWidth-menu.offsetWidth-8,rect.right-menu.offsetWidth))+'px';menu.style.top=Math.max(8,rect.bottom+height+8>innerHeight?rect.top-height-4:rect.bottom+4)+'px';}
   async function openDetail(row){
-    cancelDetail();const generation=++detailGeneration;detailController=new AbortController();$('sh-detail-content').textContent='Memuat detail transaksi...';dialog.showModal();
-    try{const response=await fetch(row.detail_url,{signal:detailController.signal,cache:'no-store',headers:{Accept:'application/json'}}),payload=await response.json();if(generation!==detailGeneration||!dialog.open)return;if(!response.ok||!payload.ok)throw new Error(payload.message||'Detail belum dapat dimuat.');$('sh-detail-content').innerHTML=payload.html;}
-    catch(error){if(generation!==detailGeneration||error.name==='AbortError')return;const message=document.createElement('p');message.textContent=error.message||'Detail belum dapat dimuat.';const retry=document.createElement('button');retry.type='button';retry.className='btn btn-ghost';retry.textContent='Coba Lagi';retry.addEventListener('click',()=>openDetail(row));$('sh-detail-content').replaceChildren(message,retry);}
+    cancelDetail();const generation=++detailGeneration;detailController=new AbortController();detailContent.textContent='Memuat detail transaksi...';dialog.showModal();
+    detailContent.scrollTop=0;
+    try{const response=await fetch(row.detail_url,{signal:detailController.signal,cache:'no-store',headers:{Accept:'application/json'}}),payload=await response.json();if(generation!==detailGeneration||!dialog.open)return;if(!response.ok||!payload.ok)throw new Error(payload.message||'Detail belum dapat dimuat.');detailContent.innerHTML=payload.html;}
+    catch(error){if(generation!==detailGeneration||error.name==='AbortError')return;const message=document.createElement('p');message.textContent=error.message||'Detail belum dapat dimuat.';const retry=document.createElement('button');retry.type='button';retry.className='btn btn-ghost';retry.textContent='Coba Lagi';retry.addEventListener('click',()=>openDetail(row));detailContent.replaceChildren(message,retry);}
   }
   menu.addEventListener('keydown',e=>{const items=[...menu.querySelectorAll('[role=menuitem]')],index=items.indexOf(document.activeElement);if(e.key==='Escape'){e.preventDefault();closeMenu(true);}if(['ArrowDown','ArrowUp','Home','End'].includes(e.key)){e.preventDefault();items[e.key==='Home'?0:e.key==='End'?items.length-1:(index+(e.key==='ArrowDown'?1:-1)+items.length)%items.length]?.focus();}if(e.key==='Tab')closeMenu();});
-  document.addEventListener('click',e=>{if(!menu.hidden&&!menu.contains(e.target)&&e.target!==menuTrigger)closeMenu();});window.addEventListener('resize',positionMenu);document.addEventListener('scroll',positionMenu,true);
+  document.addEventListener('click',e=>{if(!menu.hidden&&!menu.contains(e.target)&&e.target!==menuTrigger)closeMenu();});
+  let menuFrame=0;
+  function scheduleMenuPosition(){
+    if(menu.hidden||menuFrame)return;
+    menuFrame=requestAnimationFrame(()=>{menuFrame=0;positionMenu();});
+  }
+  window.addEventListener('resize',scheduleMenuPosition);
+  document.addEventListener('scroll',scheduleMenuPosition,{capture:true,passive:true});
   $('sh-detail-close').addEventListener('click',cancelDetail);dialog.addEventListener('cancel',cancelDetail);
   function filterOpen(open){$('sh-filter').hidden=!open;$('sh-filter-toggle').setAttribute('aria-expanded',String(open));}
   $('sh-filter-toggle').addEventListener('click',()=>filterOpen($('sh-filter').hidden));

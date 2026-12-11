@@ -41,10 +41,15 @@ function parent_letter_message_normalize($message) {
     return $text===''?'':$result;
 }
 
-function parent_letter_message_html($message): string {
+function parent_letter_message_markup($message): string {
     $message=parent_letter_message_normalize($message);
-    if(is_array($message))return '<div class="parent-custom-message">'.$message['html'].'</div>';
+    if(is_array($message))return $message['html'];
     if($message==='')return '';
     $html='';foreach(preg_split('/\n\s*\n/u',$message) as $paragraph)$html.='<p>'.nl2br(htmlspecialchars($paragraph,ENT_QUOTES,'UTF-8')).'</p>';
-    return '<div class="parent-custom-message">'.$html.'</div>';
+    return $html;
+}
+
+function parent_letter_message_html($message): string {
+    $html=parent_letter_message_markup($message);
+    return $html===''?'':'<div class="parent-custom-message">'.$html.'</div>';
 }

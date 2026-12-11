@@ -24,7 +24,7 @@
       const currentRows = Array.from(body.querySelectorAll('[data-master-id]'));
       const incomingRows = Array.from(result.querySelectorAll('[data-master-id]'));
       if (deleteCount || currentRows.length !== incomingRows.length
-        || currentRows.some((row, index) => row.dataset.masterId !== incomingRows[index].dataset.masterId)) {
+        || currentRows.some((row, index) => row.dataset.masterVersion !== incomingRows[index].dataset.masterVersion)) {
         body.replaceWith(result);
       } else {
         currentRows.forEach((row, index) => {

@@ -40,6 +40,12 @@ function student_snapshot(array $student): array {
     return array_intersect_key($student, array_flip($keys));
 }
 
+function student_edit_version(array $student, ?array $placement): string {
+    return hash('sha256', json_encode([
+        $student['unit_id'], du_current_academic_year(), student_snapshot($student), $placement,
+    ], JSON_THROW_ON_ERROR));
+}
+
 function write_student_audit(mysqli $db, int $studentId, string $noInduk, string $action, ?array $before, ?array $after): void {
     $beforeJson = $before ? json_encode($before, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) : null;
     $afterJson = $after ? json_encode($after, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) : null;
@@ -92,6 +98,7 @@ function validate_student_identity(mysqli $db, array $source, ?array $current = 
 }
 
 class StudentNominalException extends DomainException {}
+class StudentStaleEditException extends DomainException {}
 
 function student_optional_nominal(mixed $value, string $label): ?string {
     if ($value === null || (is_string($value) && trim($value) === '')) return null;
@@ -141,6 +148,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($action === 'update' && !$oldStudent) throw new RuntimeException('Data siswa tidak ditemukan.');
             if ($oldStudent) lb_scope_locked_student($koneksi, $oldStudent['NO_INDUK'], (int)$oldStudent['unit_id']);
             [$noInduk, $name, $class, $classId] = validate_student_identity($koneksi, $_POST, $oldStudent);
+            $currentPlacement = $oldStudent ? student_latest_placement($koneksi, $oldStudent['NO_INDUK'], true) : null;
+            if ($oldStudent && (!is_string($_POST['student_version'] ?? null)
+                || !hash_equals(student_edit_version($oldStudent, $currentPlacement), $_POST['student_version']))) {
+                throw new StudentStaleEditException('Data siswa sudah berubah. Formulir telah dimuat ulang dengan data terbaru. Periksa kembali sebelum menyimpan.');
+            }
             if ($oldStudent && $noInduk !== (string)$oldStudent['NO_INDUK']) {
                 throw new RuntimeException('Nomor induk tidak dapat diubah setelah siswa dibuat karena menjadi penghubung riwayat dan tagihan.');
             }
@@ -156,8 +168,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $targetKind=class_kind($targetClass);
             [$entryLevel]=unit_level_bounds();
             $identityOnly=$oldStudent&&student_has_graduated($koneksi,$oldStudent);
+            $restoringArchive = $oldStudent && ($_POST['pulihkan_siswa'] ?? '') === '1';
+            if ($restoringArchive) {
+                $returnLocation .= '&pulihkan=1';
+                if ($identityOnly || (int)$oldStudent['is_active'] === 1 || $oldStudent['KELAS'] === 'OUT') {
+                    throw new RuntimeException('Siswa ini tidak dapat dipulihkan melalui arsip manual.');
+                }
+                if (!$targetClass['is_active'] || $targetKind === 'out'
+                    || (ctype_digit((string)$oldStudent['KELAS']) && (int)$oldStudent['KELAS'] > 0 && $targetKind !== 'reguler')) {
+                    throw new RuntimeException('Pilih kelas/rombel aktif yang sesuai untuk memulihkan siswa.');
+                }
+            }
             if($identityOnly&&(int)$oldStudent['master_kelas_id']!==$classId)throw new RuntimeException('Kelas lulusan dipertahankan. Edit identitas tidak dapat mengubah kelulusan.');
-            $komiteStartMonth = (string)($_POST['komite_mulai_bulan'] ?? '07');
+            $returningInNewYear = $restoringArchive && $targetKind === 'reguler'
+                && (!$currentPlacement || $currentPlacement['label'] < du_current_academic_year());
+            $defaultKomiteStart = $returningInNewYear ? date('m') : ($currentPlacement['komite_mulai_bulan'] ?? '07');
+            $komiteStartMonth = (string)($_POST['komite_mulai_bulan'] ?? $defaultKomiteStart);
             if (!in_array($komiteStartMonth,['01','02','03','04','05','06','07','08','09','10','11','12'],true)) {
                 throw new RuntimeException('Pilih bulan mulai tagihan Komite yang valid.');
             }
@@ -210,10 +236,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $admissionKomite = $submittedKomite ?? $admissionPlan['komite_rate'] ?? $oldStudent['POMG'] ?? '0.00';
                 $yearField = !$isPsb && isset($_POST['spp_masuk_entry_year']) ? 'spp_masuk_entry_year' : 'spp_masuk_year';
                 $admissionYear = (string)($_POST[$yearField] ?? '');
-                $requiredYear = $admissionPlan['label'] ?? ($isPsb ? du_next_year() : ($oldStudent ? spp_student_effective_year($koneksi, $noInduk) : du_current_academic_year()));
-                if ($admissionYear !== $requiredYear) throw new DomainException('Tahun ajaran formulir sudah berubah. Muat ulang Data Siswa.');
+                $requiredYear = $admissionPlan['label'] ?? ($isPsb ? du_next_year()
+                    : ($returningInNewYear ? du_current_academic_year() : ($currentPlacement['label'] ?? du_current_academic_year())));
+                if ($admissionYear !== $requiredYear) throw new StudentStaleEditException('Tahun ajaran formulir sudah berubah. Periksa data terbaru sebelum menyimpan.');
                 if (!hash_equals(pspp_version($koneksi, $admissionPlan), (string)($_POST['spp_masuk_version'] ?? ''))) {
-                    throw new DomainException('Tarif atau pembayaran sudah berubah. Muat ulang Data Siswa sebelum menyimpan.');
+                    throw new StudentStaleEditException('Tarif atau pembayaran sudah berubah. Periksa data terbaru sebelum menyimpan.');
                 }
             }
 
@@ -231,11 +258,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
             }
 
-            $classTransition=student_prepare_class_transition($koneksi,$oldStudent,$targetClass);
+            if (!$restoringArchive) student_prepare_class_transition($koneksi,$oldStudent,$targetClass,$komiteStartMonth);
             student_restore_regular_membership($koneksi,$oldStudent,$targetClass);
-            $effectiveYear = $oldStudent
+            $effectiveYear = $oldStudent && !$returningInNewYear
                 ? spp_student_effective_year($koneksi, (string)$oldStudent['NO_INDUK'])
                 : du_current_academic_year();
+            if ($returningInNewYear) class_ensure_academic_year($koneksi, $effectiveYear);
             $effectiveSpp = spp_current_effective_rate($koneksi, $class, $values['potongan_spp_nominal'], $effectiveYear, $oldStudent ? (string)$oldStudent['NO_INDUK'] : null);
             $hasMasterSppRate = $effectiveSpp['year'] !== 'Belum disiapkan';
             if ((!$oldStudent || abs($values['potongan_spp_nominal']-(float)$oldStudent['potongan_spp_nominal'])>.001) && $values['potongan_spp_nominal'] > ($hasMasterSppRate ? (float)$effectiveSpp['base'] : 0) + .001) throw new RuntimeException('Potongan SPP tidak boleh melebihi tarif dasar; siapkan master terlebih dahulu.');
@@ -279,9 +307,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($targetKind === 'reguler') {
                     class_ensure_academic_year($koneksi, $effectiveYear);
                 }
-                $placementId = class_sync_student_current_year($koneksi, $noInduk, $classId, $spp, $pomg, $active===1, $tariffSync);
+                $placementId = class_sync_student_current_year($koneksi, $noInduk, $classId, $spp, $pomg, $active===1, $tariffSync, $komiteStartMonth);
                 if ($admissionRequested) pspp_save($koneksi, $id, $admissionSpp, $admissionKomite, $admissionYear);
-                $startChanged=$placementId?komite_set_start_month($koneksi,$placementId,$komiteStartMonth):false;
                 if ($placementId) du_create_bill_for_placement($koneksi, $placementId);
                 $stateStmt=$koneksi->prepare('UPDATE siswa SET is_active=?,asal_psb=? WHERE id=?');$stateStmt->bind_param('iii',$active,$asalPsb,$id);$stateStmt->execute();$stateStmt->close();
                 $after = find_student($koneksi, $id);
@@ -296,19 +323,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                       NO_INDUK=?, NAMA=?, KELAS=?, SPP_PERBULAN=?, potongan_spp_nominal=?, PSB=?, potongan_psb_nominal=?,
                       POMG=?, DAFTAR_ULANG=?,
                       NO_induk_diknas=NULLIF(?, ''),
-                      tot_du=?, potong_du=?, master_kelas_id=? WHERE id=?
+                      tot_du=?, potong_du=?, master_kelas_id=?, is_active=IF(?, 1, is_active) WHERE id=?
                 ");
+                $activate = (int)$restoringArchive;
                 $stmt->bind_param(
-                    'sssddddddsddii',
+                    'sssddddddsddiii',
                     $noInduk, $name, $class, $spp, $sppDiscountAmount, $psb,$psbDiscountAmount, $pomg,
-                    $daftarUlang, $nisDiknas, $totDu, $potongDu, $classId, $id
+                    $daftarUlang, $nisDiknas, $totDu, $potongDu, $classId, $activate, $id
                 );
                 $stmt->execute();
                 $stmt->close();
                 $tariffSync = null;
                 $outResult = sout_transition($koneksi,$id,$oldStudent,$targetKind,(int)$_SESSION['admin_id']);
                 $active=$outResult['is_active'];
-                $placementId = class_sync_student_current_year($koneksi, $noInduk, $classId, $spp, $pomg, $active === 1, $tariffSync);
+                $placementId = class_sync_student_current_year($koneksi, $noInduk, $classId, $spp, $pomg, $active === 1, $tariffSync, $komiteStartMonth, $restoringArchive);
                 if ($admissionRequested) {
                     $admissionCurrent = pspp_find($koneksi, $id, true);
                     pspp_save($koneksi, $id, $admissionSpp, $admissionKomite, $admissionYear, pspp_version($koneksi, $admissionCurrent),
@@ -317,7 +345,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $sppDiscountSync = $active === 1 && $placementId
                     ? spp_sync_student_discount($koneksi, $noInduk, $sppDiscountAmount, $placementId)
                     : ['updated' => 0, 'locked' => 0];
-                $startChanged=$placementId?komite_set_start_month($koneksi,$placementId,$komiteStartMonth):false;
+                $startChanged = $tariffSync['komite_start_changed'] ?? false;
                 if (abs((float)$oldStudent['DAFTAR_ULANG'] - $daftarUlang) > .001
                     || abs((float)$oldStudent['potong_du'] - $potongDu) > .001
                     || abs((float)$oldStudent['tot_du'] - $totDu) > .001) {
@@ -332,7 +360,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     }
                 }
                 $duBillBefore = du_find_bill($koneksi, $noInduk, (int)date('n'), (int)date('Y'), true);
-                $duBillId = $placementId ? du_create_bill_for_placement($koneksi, $placementId, false) : null;
+                $duBillId = $placementId ? du_create_bill_for_placement($koneksi, $placementId, false, allowMissingTariff: $restoringArchive) : null;
                 $duSync = $placementId?du_reconcile_current_student_override($koneksi, $noInduk):['status'=>'unchanged','tahun_ajaran'=>du_current_academic_year()];
                 if (!$duBillBefore && $duBillId) $duSync['status'] = 'synced';
                 $stateStmt=$koneksi->prepare('UPDATE siswa SET is_active=?,asal_psb=? WHERE id=?');$stateStmt->bind_param('iii',$active,$asalPsb,$id);$stateStmt->execute();$stateStmt->close();
@@ -372,11 +400,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $afterAudit = $afterSnapshot;
                 $afterAudit['_tariff_sync'] = $syncAudit;
                 $afterAudit['_spp_discount_sync'] = $sppDiscountSync;
-                $auditAction = $masterChanged ? 'update' : 'rekonsiliasi_tarif';
+                $auditAction = $restoringArchive ? 'pulihkan' : ($masterChanged ? 'update' : 'rekonsiliasi_tarif');
                 write_student_audit($koneksi, $id, $noInduk, $auditAction, $before, $afterAudit);
 
                 $messageParts = [];
-                if ($masterChanged) $messageParts[] = "Data siswa $name berhasil diperbarui.";
+                if ($restoringArchive) $messageParts[] = "Siswa $name berhasil dipulihkan.";
+                elseif ($masterChanged) $messageParts[] = "Data siswa $name berhasil diperbarui.";
                 if ($admissionRequested) $messageParts[] = 'Tarif masuk berhasil disimpan.';
                 if (!empty($startChanged)) $messageParts[] = 'Bulan mulai tagihan Komite diperbarui.';
                 if ($updatedComponents) {
@@ -416,18 +445,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if($student && $student['KELAS']==='OUT' && $targetStatus==='1')throw new RuntimeException('Pilih rombel tujuan melalui Edit untuk memulihkan siswa Out.');
             if (!$student) throw new RuntimeException('Data siswa tidak ditemukan.');
             lb_scope_locked_student($koneksi, $student['NO_INDUK'], (int)$student['unit_id']);
-            $stmtGraduate = $koneksi->prepare("SELECT 1 FROM siswa_tahun_ajaran WHERE no_induk=? AND status='lulus' LIMIT 1");
-            $graduateNoInduk = (string)$student['NO_INDUK'];
-            $stmtGraduate->bind_param('s', $graduateNoInduk);
-            $stmtGraduate->execute();
-            $isGraduate = (bool)$stmtGraduate->get_result()->fetch_row();
-            $stmtGraduate->close();
-            if ($isGraduate) throw new RuntimeException('Status lulusan tidak dapat diubah melalui arsip manual.');
+            if (student_has_graduated($koneksi, $student)) {
+                throw new RuntimeException('Status lulusan tidak dapat diubah melalui arsip manual.');
+            }
             $newStatus = (int)$targetStatus;
             if ((int)$student['is_active'] === $newStatus) {
                 $koneksi->commit();
                 $_SESSION['flash'] = ['type' => 'warning', 'msg' => 'Status siswa sudah sesuai. Tidak ada perubahan.'];
                 student_redirect('daftar.php');
+            }
+            if ($newStatus === 1) {
+                $restoreClass = class_find($koneksi, (int)$student['master_kelas_id'], true, true);
+                $placement = student_latest_placement($koneksi, $student['NO_INDUK'], true);
+                if (!$restoreClass || (class_kind($restoreClass) === 'reguler'
+                    && (!$placement || $placement['label'] < du_current_academic_year()))) {
+                    $returnLocation = 'daftar.php?edit=' . $id . '&pulihkan=1';
+                    throw new RuntimeException('Pilih rombel aktif dan periksa penempatan, lalu klik Simpan & Pulihkan.');
+                }
+                if (!empty(sout_student($koneksi, $student['NO_INDUK'])['is_out'])) {
+                    throw new RuntimeException('Pilih rombel tujuan melalui Edit untuk memulihkan siswa Out.');
+                }
             }
             $before = student_snapshot($student);
             $stmt = $koneksi->prepare('UPDATE siswa SET is_active = ? WHERE id = ?');
@@ -453,7 +490,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     } catch (Throwable $error) {
         try { $koneksi->rollback(); } catch (Throwable $ignored) {}
-        fail_student($error->getMessage(), $_POST, $returnLocation, $error instanceof StudentNominalException);
+        $keepInput = $action === 'tambah' || ($action === 'update' && !($error instanceof StudentStaleEditException));
+        fail_student($error->getMessage(), $keepInput ? $_POST : [], $returnLocation, $error instanceof StudentNominalException);
     }
 }
 
@@ -466,11 +504,24 @@ if ($editId > 0 && !$editStudent) {
 }
 if ($editStudent && !empty($editStudent['legacy_pending'])) { header('Location: aktivasi_legacy.php?id='.(int)$editStudent['id']); exit; }
 if ($editStudent && $_SERVER['REQUEST_METHOD'] === 'GET') lb_scope_student_read($koneksi, $editStudent['NO_INDUK']);
+$editPlacement = $editStudent ? student_latest_placement($koneksi, $editStudent['NO_INDUK']) : null;
+$editVersion = $editStudent ? student_edit_version($editStudent, $editPlacement) : '';
+$formAdmission = $editStudent ? pspp_find($koneksi, (int)$editStudent['id']) : null;
+$admissionVersion = pspp_version($koneksi, $formAdmission);
+if ($editStudent && $oldInput && (($oldInput['student_version'] ?? '') !== $editVersion
+    || ($oldInput['spp_masuk_version'] ?? '') !== $admissionVersion)) {
+    $oldInput = [];
+    $flash = ['type' => 'warning', 'msg' => 'Data siswa sudah berubah. Periksa kembali isian terbaru sebelum menyimpan.'];
+}
+$editGraduate = $editStudent && student_has_graduated($koneksi, $editStudent);
+$canRestoreFromEdit = $editStudent && !$editGraduate && !(int)$editStudent['is_active'] && $editStudent['KELAS'] !== 'OUT';
+$restoreForm = $canRestoreFromEdit && ($_GET['pulihkan'] ?? '') === '1';
+$restoreInNewYear = $canRestoreFromEdit && (!$editPlacement || $editPlacement['label'] < du_current_academic_year());
 
 $query = trim((string)($_GET['q'] ?? ''));
 require_once '../includes/student_filters.php';
 [$filterClass,$filterStatus,$classOptions,$studentFilterSql]=student_list_filters($koneksi,$_GET);
-if($editStudent&&!empty($editStudent['master_kelas_id'])){$currentClass=class_find($koneksi,(int)$editStudent['master_kelas_id']);if($currentClass&&!(int)$currentClass['is_active'])$classOptions[]=$currentClass;}
+if($editStudent&&!$restoreForm&&!empty($editStudent['master_kelas_id'])){$currentClass=class_find($koneksi,(int)$editStudent['master_kelas_id']);if($currentClass&&!(int)$currentClass['is_active'])$classOptions[]=$currentClass;}
 
 $filterClassOptions=student_filter_class_choices($koneksi);
 filter_output_start();
@@ -550,24 +601,15 @@ if ($resetForm) {
     $oldInput = array_fill_keys(['no_induk', 'nama', 'no_induk_diknas', 'master_kelas_id', 'komite_mulai_bulan', 'psb', 'spp_masuk', 'pomg', 'daftar_ulang', 'potongan_spp_nominal', 'potong_du'], '');
 }
 $resetQuery = $_GET;
-unset($resetQuery['edit'], $resetQuery['reset_form']);
+unset($resetQuery['edit'], $resetQuery['pulihkan'], $resetQuery['reset_form']);
 $resetQuery['reset_form'] = '1';
 $resetFormUrl = 'daftar.php?' . http_build_query($resetQuery);
 $formStudent = $editStudent ? lb_psb_effective($koneksi,$editStudent) : [];
-$formAdmission=$editStudent?pspp_find($koneksi,(int)$editStudent['id']):null;
 [$admissionFirstLevel]=unit_level_bounds();
 $admissionFormYear=$formAdmission['label']??du_next_year();
-$editGraduate=$editStudent&&student_has_graduated($koneksi,$editStudent);
 if($editGraduate)$classOptions=array_values(array_filter($classOptions,static fn($c)=>(int)$c['id']===(int)$editStudent['master_kelas_id']));
-$komiteStartMonth = '07';
-$editStudentYear = $editStudent
-    ? spp_student_effective_year($koneksi, (string)$editStudent['NO_INDUK'])
-    : du_current_academic_year();
-if ($editStudent) {
-    $stmtKomiteStart=$koneksi->prepare('SELECT sta.komite_mulai_bulan FROM siswa_tahun_ajaran sta JOIN tahun_ajaran ta ON ta.id=sta.tahun_ajaran_id WHERE sta.no_induk=? AND ta.label=? LIMIT 1');
-    $stmtKomiteStart->bind_param('ss',$editStudent['NO_INDUK'],$editStudentYear);$stmtKomiteStart->execute();
-    $komiteStartMonth=(string)($stmtKomiteStart->get_result()->fetch_assoc()['komite_mulai_bulan']??'07');$stmtKomiteStart->close();
-}
+$komiteStartMonth = $restoreInNewYear ? date('m') : ($editPlacement['komite_mulai_bulan'] ?? '07');
+$editStudentYear = $restoreInNewYear ? du_current_academic_year() : ($editPlacement['label'] ?? du_current_academic_year());
 $komiteStartMonth=(string)($oldInput['komite_mulai_bulan']??$komiteStartMonth);
 $fieldMap = [
     'no_induk' => 'NO_INDUK', 'nama' => 'NAMA', 'kelas' => 'KELAS',
@@ -599,7 +641,7 @@ if ($formAdmission && in_array($previewLevel, ['0', 'PSB', (string)$admissionFir
 }
 ?>
 <!DOCTYPE html>
-<html lang="id" data-palette="<?= unit_palette_for_view(isset($reportUnitId) ? (int)$reportUnitId : null) ?>">
+<html lang="id" class="student-data-page" data-palette="<?= unit_palette_for_view(isset($reportUnitId) ? (int)$reportUnitId : null) ?>">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -656,9 +698,10 @@ if ($formAdmission && in_array($previewLevel, ['0', 'PSB', (string)$admissionFir
           <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION['csrf_student']) ?>" />
           <input type="hidden" name="aksi" value="<?= $editStudent ? 'update' : 'tambah' ?>" />
           <input type="hidden" name="id" value="<?= (int)($editStudent['id'] ?? 0) ?>" />
+          <?php if ($editStudent): ?><input type="hidden" name="student_version" value="<?= htmlspecialchars($editVersion, ENT_QUOTES, 'UTF-8') ?>" /><?php endif; ?>
           <input type="hidden" name="spp_masuk_year" value="<?= htmlspecialchars($admissionFormYear) ?>" />
           <input type="hidden" name="spp_masuk_entry_year" value="<?= htmlspecialchars($formAdmission['label'] ?? $editStudentYear) ?>" />
-          <input type="hidden" name="spp_masuk_version" value="<?= htmlspecialchars(pspp_version($koneksi,$formAdmission)) ?>" />
+          <input type="hidden" name="spp_masuk_version" value="<?= htmlspecialchars($admissionVersion, ENT_QUOTES, 'UTF-8') ?>" />
           <fieldset class="student-form-fieldset" <?= unit_all_readonly()?'disabled':'' ?>><div class="student-workspace-grid">
             <section class="student-panel student-panel-identity">
 <div class="student-panel-heading"><div><h3>Identitas Siswa</h3></div></div><div class="fields-grid">            <div class="field-row">
@@ -689,6 +732,7 @@ if ($formAdmission && in_array($previewLevel, ['0', 'PSB', (string)$admissionFir
                         break;
                     }
                 }
+                if ($restoreForm && $selectedClassLabel === '') $selectedClassId = 0;
               ?>
               <input type="hidden" id="kelas-baru" name="master_kelas_id" value="<?= $selectedClassId > 0 ? $selectedClassId : '' ?>" />
               <noscript><style>.student-workspace .class-picker{display:none}</style><select class="field-input field-select" name="master_kelas_id" aria-label="Kelas/Rombel" required><option value="">-- Pilih Kelas/Rombel --</option><?php foreach($classOptions as $classOption): ?><option value="<?= (int)$classOption['id'] ?>" <?= $selectedClassId===(int)$classOption['id']?'selected':'' ?>><?= htmlspecialchars($classOption['label'],ENT_QUOTES,'UTF-8') ?></option><?php endforeach; ?></select></noscript>
@@ -753,7 +797,7 @@ if ($formAdmission && in_array($previewLevel, ['0', 'PSB', (string)$admissionFir
               ?>
               <div class="field-row">
                 <label class="field-label" for="student-<?= $key ?>"><?= $label ?><?php if($key==='pomg'): ?> <span id="student-komite-year" hidden><?= htmlspecialchars($admissionFormYear) ?></span><?php endif; ?></label>
-                <input class="field-input rupiah-input student-fee-input" type="text" inputmode="numeric" id="student-<?= $key ?>" name="<?= $key ?>" <?= $editGraduate?'readonly':'' ?>
+                <input class="field-input rupiah-input student-fee-input" type="text" inputmode="decimal" id="student-<?= $key ?>" name="<?= $key ?>" <?= $editGraduate?'readonly':'' ?>
                   value="<?= rupiah_value(form_student_value($key, $oldInput, $formStudent, $fieldMap, $key==='pomg'?'':0)) ?>" />
               </div>
               <?php endforeach; ?>
@@ -763,13 +807,13 @@ if ($formAdmission && in_array($previewLevel, ['0', 'PSB', (string)$admissionFir
 <div class="student-panel-heading"><div><h3>Potongan</h3></div></div>            <div class="fields-grid student-money-grid">
               <div class="field-row">
                 <label class="field-label" for="student-potongan-psb">Potongan PSB (Rp)</label>
-                <input class="field-input rupiah-input" type="text" inputmode="numeric" id="student-potongan-psb" name="potongan_psb_nominal" <?= $editGraduate?'readonly':'' ?>
+                <input class="field-input rupiah-input" type="text" inputmode="decimal" id="student-potongan-psb" name="potongan_psb_nominal" <?= $editGraduate?'readonly':'' ?>
                   value="<?= $resetForm ? '' : rupiah_value(form_student_value('potongan_psb_nominal', $oldInput, $formStudent, $fieldMap, 0)) ?>" />
               </div>
               <div class="field-row"><label class="field-label" for="student-total-psb">Total PSB Setelah Potongan</label><input class="field-input student-derived" type="text" id="student-total-psb" readonly value="0"></div>
               <div class="field-row">
                 <label class="field-label" for="student-potong-du">Potongan Daftar Ulang</label>
-                <input class="field-input rupiah-input derived-source" type="text" inputmode="numeric" id="student-potong-du" name="potong_du" <?= $editGraduate?'readonly':'' ?>
+                <input class="field-input rupiah-input derived-source" type="text" inputmode="decimal" id="student-potong-du" name="potong_du" <?= $editGraduate?'readonly':'' ?>
                   value="<?= rupiah_value(form_student_value('potong_du', $oldInput, $formStudent, $fieldMap, 0)) ?>" />
               </div>
               <div class="field-row">
@@ -786,7 +830,10 @@ if ($formAdmission && in_array($previewLevel, ['0', 'PSB', (string)$admissionFir
               <a href="<?= htmlspecialchars($resetFormUrl, ENT_QUOTES, 'UTF-8') ?>" id="student-reset-form" class="btn btn-ghost"><?= master_workspace_icon('reset') ?>Reset Formulir</a>
               <span id="student-reset-status" role="status" aria-live="polite"><?= $resetForm ? 'Formulir dikosongkan. Data siswa yang tersimpan tidak berubah.' : '' ?></span>
             </div>
-            <button type="submit" id="student-submit-form" class="btn btn-primary"><?= master_workspace_icon($editStudent ? 'save' : 'plus') ?><span><?= $editStudent ? 'Simpan Perubahan' : 'Tambah Siswa' ?></span></button>
+            <div>
+              <button type="submit" id="student-submit-form" class="btn <?= $restoreForm ? 'btn-ghost' : 'btn-primary' ?>"><?= master_workspace_icon($editStudent ? 'save' : 'plus') ?><span><?= $editStudent ? 'Simpan Perubahan' : 'Tambah Siswa' ?></span></button>
+              <?php if ($canRestoreFromEdit): ?><button type="submit" class="btn <?= $restoreForm ? 'btn-primary' : 'btn-ghost' ?>" name="pulihkan_siswa" value="1" data-student-edit-only>Simpan &amp; Pulihkan</button><?php endif; ?>
+            </div>
           </div></fieldset>
         </form>
       </div>
@@ -888,24 +935,29 @@ if ($formAdmission && in_array($previewLevel, ['0', 'PSB', (string)$admissionFir
     </main>
   </div>
   <script src="../assets/js/date_format.js?v=<?= filemtime(__DIR__ . '/../assets/js/date_format.js') ?>"></script>
-  <?php if($editGraduate): ?><script>document.addEventListener('DOMContentLoaded',()=>{const form=document.getElementById('nama-baru').form;form.querySelectorAll('input[name],select[name],textarea[name]').forEach(control=>{if(!['no_induk','nama','no_induk_diknas','master_kelas_id','id','aksi','csrf_token','_operational_unit'].includes(control.name))control.disabled=true;});});</script><?php endif; ?>
+  <?php if($editGraduate): ?><script>document.addEventListener('DOMContentLoaded',()=>{const form=document.getElementById('nama-baru').form;form.querySelectorAll('input[name],select[name],textarea[name]').forEach(control=>{if(!['no_induk','nama','no_induk_diknas','master_kelas_id','id','aksi','csrf_token','student_version','_operational_unit'].includes(control.name))control.disabled=true;});});</script><?php endif; ?>
 <script src="../assets/js/app.js?v=<?= filemtime(__DIR__ . '/../assets/js/app.js') ?>"></script>
   <script>
     document.addEventListener('DOMContentLoaded', function () {
       const moneyInputs = Array.from(document.querySelectorAll('.rupiah-input'));
-      const format = value => {
-        if(typeof value==='number')return value.toLocaleString('id-ID',{maximumFractionDigits:2});
-        if(String(value||'').trim()==='')return '';
-        const parts=String(value||'').replace(/[^0-9,]/g,'').split(',');
-        return (Number(parts[0]||0).toLocaleString('id-ID'))+(parts.length>1?','+parts.slice(1).join('').slice(0,2):'');
+      const currency = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 2 });
+      const format = value => currency.format(value);
+      const parseAmount = value => {
+        let normalized = value.trim();
+        if (/^(?:[0-9]+|[0-9]{1,3}(?:\.[0-9]{3})+)(?:,[0-9]{1,2})?$/.test(normalized)) {
+          normalized = normalized.replace(/\./g, '').replace(',', '.');
+        } else if (!/^[0-9]+\.[0-9]{1,2}$/.test(normalized)) {
+          return null;
+        }
+        return Number(normalized) <= 9999999999999.99 ? Number(normalized) : null;
       };
-      const number = id => Number((document.getElementById(id)?.value || '0').replace(/\./g, '').replace(',', '.')) || 0;
+      const number = id => parseAmount(document.getElementById(id)?.value ?? '') ?? 0;
       const updateDerived = () => {
         const effective=document.getElementById('student-spp-effective');
         if (!admissionInput.disabled && !admissionRow.hidden) {
           const rateBase = document.getElementById('student-spp-base');
-          const enteredRate = number(admissionInput.id);
-          const rateChanged = admissionInput.value.trim() !== '' && enteredRate !== admissionConfig.rate;
+          const enteredRate = parseAmount(admissionInput.value);
+          const rateChanged = enteredRate !== null && enteredRate !== admissionConfig.rate;
           rateBase.textContent = 'Rp ' + format(rateChanged ? enteredRate : Number(rateBase.dataset.base));
           effective.textContent = rateChanged ? rateBase.textContent : previewEffective;
           document.getElementById('student-spp-year').textContent = document.getElementById('student-komite-year').textContent;
@@ -924,7 +976,7 @@ if ($formAdmission && in_array($previewLevel, ['0', 'PSB', (string)$admissionFir
       const admissionInput=document.getElementById('student-spp_masuk');
       const admissionRow=document.getElementById('student-spp-masuk-row');
       let previewEffective = document.getElementById('student-spp-effective').textContent;
-      const admissionConfig=<?= json_encode(['first'=>$admissionFirstLevel,'next'=>du_next_year(),'current'=>du_current_academic_year(),'saved'=>$formAdmission['label']??null,'rate'=>isset($formAdmission['spp_rate'])?(float)$formAdmission['spp_rate']:null,'version'=>pspp_version($koneksi,$formAdmission),'editYear'=>$editStudentYear],JSON_HEX_TAG|JSON_HEX_AMP|JSON_HEX_QUOT|JSON_HEX_APOS) ?>;
+      const admissionConfig=<?= json_encode(['first'=>$admissionFirstLevel,'next'=>du_next_year(),'current'=>du_current_academic_year(),'saved'=>$formAdmission['label']??null,'rate'=>isset($formAdmission['spp_rate'])?(float)$formAdmission['spp_rate']:null,'version'=>$admissionVersion,'editYear'=>$editStudentYear],JSON_HEX_TAG|JSON_HEX_AMP|JSON_HEX_QUOT|JSON_HEX_APOS) ?>;
       const updateAdmission=()=>{
         const form=document.getElementById('form-master-siswa');
         const option=[...classPicker.querySelectorAll('[data-class-picker-option]')].find(o=>o.dataset.value===classInput.value);
@@ -1015,7 +1067,9 @@ if ($formAdmission && in_array($previewLevel, ['0', 'PSB', (string)$admissionFir
         document.getElementById('student-spp-year').textContent = 'Belum disiapkan';
         document.getElementById('student-form-title').textContent = 'Tambah Siswa Baru';
         document.querySelectorAll('[data-student-edit-only]').forEach(element => { element.hidden = true; });
-        document.getElementById('student-submit-form').innerHTML = <?= json_encode(master_workspace_icon('plus') . '<span>Tambah Siswa</span>') ?>;
+        const submitButton = document.getElementById('student-submit-form');
+        submitButton.classList.replace('btn-ghost', 'btn-primary');
+        submitButton.innerHTML = <?= json_encode(master_workspace_icon('plus') . '<span>Tambah Siswa</span>') ?>;
         form.querySelectorAll('.has-error, .is-invalid').forEach(element => element.classList.remove('has-error', 'is-invalid'));
         updateDerived();
         window.syncSppDropdowns?.();
@@ -1023,10 +1077,13 @@ if ($formAdmission && in_array($previewLevel, ['0', 'PSB', (string)$admissionFir
         document.getElementById('student-reset-status').textContent = 'Formulir dikosongkan. Data siswa yang tersimpan tidak berubah.';
         nis.focus();
       });
-      moneyInputs.forEach(input => input.addEventListener('input', function () {
-        if (/[^0-9.,\s]/.test(this.value)) return;
-        this.value = format(this.value); updateDerived();
-      }));
+      moneyInputs.forEach(input => {
+        input.addEventListener('input', updateDerived);
+        input.addEventListener('blur', () => {
+          const amount = parseAmount(input.value);
+          if (amount !== null) input.value = format(amount);
+        });
+      });
       document.getElementById('form-master-siswa').addEventListener('submit', function (event) {
         if (!classInput.value) {
           event.preventDefault();

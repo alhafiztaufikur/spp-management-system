@@ -1,5 +1,11 @@
 <?php
 require_once __DIR__.'/kelas.php';require_once __DIR__.'/spp_billing.php';require_once __DIR__.'/legacy_source.php';
+
+function legacy_activation_class_allowed(array $class): bool {
+    return !empty($class['is_active']) && empty($class['is_placeholder'])
+        && in_array(class_kind($class), ['reguler', 'psb'], true);
+}
+
 /** Explicit first placement; deliberately does not call the automatic student billing sync. */
 function legacy_activate(mysqli $db,int $id,int $classId,int $yearId,array $fees,int $actor,string $actorName):void {
     if(array_key_exists('pangkal',$fees))throw new RuntimeException('Formulir aktivasi kedaluwarsa.');
@@ -11,7 +17,10 @@ function legacy_activate(mysqli $db,int $id,int $classId,int $yearId,array $fees
         if(!$account||!operational_role($account['role'])||!in_array(unit_active_id(),[1,2,3],true))throw new RuntimeException('Hak aktivasi atau unit akun sudah berubah.');
         $s=$db->prepare('SELECT * FROM siswa WHERE id=? FOR UPDATE');$s->bind_param('i',$id);$s->execute();$student=$s->get_result()->fetch_assoc();$s->close();
         if(!$student||!(int)$student['legacy_pending']||(int)$student['is_active']||$student['master_kelas_id']!==null)throw new RuntimeException('Siswa bukan Legacy yang menunggu aktivasi; kiriman ulang ditolak.');
-        $class=class_find($db,$classId,true,true);if(!$class)throw new RuntimeException('Pilih rombel aktif pada unit siswa.');
+        $class = class_find($db, $classId, true, true);
+        if (!$class || !legacy_activation_class_allowed($class)) {
+            throw new RuntimeException('Pilih kelas reguler atau PSB yang aktif pada unit siswa.');
+        }
         $s=$db->prepare("SELECT * FROM tahun_ajaran WHERE id=? AND status IN ('published','draft') FOR UPDATE");$s->bind_param('i',$yearId);$s->execute();$year=$s->get_result()->fetch_assoc();$s->close();if(!$year)throw new RuntimeException('Pilih tahun ajaran unit yang berlaku.');
         $nis=$student['NO_INDUK'];$s=$db->prepare('SELECT id FROM siswa_tahun_ajaran WHERE no_induk=? FOR UPDATE');$s->bind_param('s',$nis);$s->execute();if($s->get_result()->num_rows)throw new RuntimeException('Legacy sudah mempunyai riwayat; perlu pemeriksaan.');$s->close();
         $level=(string)$class['tingkat'];$spp=(float)$fees['spp'];$komite=(float)$fees['komite'];$psb=(float)$fees['psb'];$du=(float)$fees['du'];

@@ -38,9 +38,8 @@ function ldu_receipt_lines_sql(bool $compactRead=false,?string $paymentSource=nu
     $year="CASE WHEN j.version IN (1,2,3,4,5) AND j.period REGEXP '^20[0-9]{2}/20[0-9]{2}$' AND CAST(RIGHT(j.period,4) AS UNSIGNED)=CAST(LEFT(j.period,4) AS UNSIGNED)+1 THEN j.period ELSE $fallback END";
     $from=$paymentSource??'legacy_op_payments';
     if($compactRead&&$paymentSource===null){
-        require_once __DIR__.'/history_performance.php';
-        $candidate=hp_json_category_candidate('c.items','daftar_ulang');
-        if($db){require_once __DIR__.'/menu_performance.php';if(history_performance_du_ready($db))$candidate=history_performance_du_expression('c').'>0';}
+        require_once __DIR__.'/menu_performance.php';
+        $candidate=history_performance_du_expression('c').'>0';
         $from="(SELECT id,unit_id,items,source_period".($withHeader?',owner_id,batch_id,class_snapshot,cancelled':'')." FROM legacy_op_payments c WHERE $candidate)";
     }
     $header=$withHeader?',p.owner_id,p.batch_id,p.class_snapshot,p.cancelled':'';

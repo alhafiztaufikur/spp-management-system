@@ -6,7 +6,7 @@ function operational_role(?string $role = null): bool {
 
 function operational_unit_bound_route(string $path): bool {
     $path = str_replace('\\', '/', (string)(parse_url($path, PHP_URL_PATH) ?? ''));
-    return preg_match('~/(master_(kelas|spp|biaya_lain|daftar_ulang)\.php|siswa/(daftar|aktivasi_legacy|koreksi_psb)\.php|pembayaran/(proses|edit)\.php|tabungan/(proses|koreksi)\.php|legacy_import_api\.php)$~D', $path) === 1;
+    return preg_match('~/(master_(kelas|spp|biaya_lain|daftar_ulang)\.php|siswa/(daftar|aktivasi_legacy|koreksi_psb)\.php|pembayaran/(proses|edit)\.php|tabungan/(proses|koreksi)\.php|otorisasi_transaksi\.php|legacy_import_api\.php)$~D', $path) === 1;
 }
 
 /** A form from another tab must never silently write to the newly selected unit. */

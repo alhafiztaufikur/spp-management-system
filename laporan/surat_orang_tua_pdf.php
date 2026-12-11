@@ -13,6 +13,10 @@ if($token==='') { header('Location: surat_orang_tua_susun.php?'.http_build_query
 try { $draft=parent_letter_draft_read($token); }
 catch(Throwable $e){http_response_code(400);header('Content-Type: text/html; charset=utf-8');exit('<!doctype html><html lang="id"><meta charset="utf-8"><p>'.report_e($e->getMessage()).'</p><a href="surat_orang_tua.php">Kembali ke daftar</a></html>');}
 $students=$draft['students'];$today=$draft['today'];$messages=$draft['messages'];
+if(isset($_GET['preview_page'])){
+    [,, $start,$end]=parent_letter_preview_page(count($students),$_GET['preview_page']);
+    $students=array_slice($students,$start,$end-$start);
+}
 $safeName='surat-orang-tua-'.str_replace('-','',$today).'-'.count($students).'-siswa';
 header('Cache-Control: no-store, private');
 session_write_close();
@@ -24,13 +28,15 @@ if(count($students)>50&&$memoryLimit!=='-1'){
     $factor=match($unit){'G'=>1073741824,'M'=>1048576,'K'=>1024,default=>1};
     if((int)$memoryLimit*$factor<384*1048576)ini_set('memory_limit','384M');
 }
-$options=new \Dompdf\Options();
-$options->set('isRemoteEnabled',false);
-$options->set('isHtml5ParserEnabled',true);
-$options->setChroot(realpath(__DIR__.'/..'));
-$pdf=new \Dompdf\Dompdf($options);
-$pdf->loadHtml(report_parent_letters_html($students,$today,$messages,$draft['signatories']??[],$draft['layout_version']??1),'UTF-8');
-$pdf->setPaper('A4','portrait');
-$pdf->render();
+require_once __DIR__.'/../includes/global_report_layout.php';
+$documents=(static function()use($students,$today,$messages,$draft): Generator {
+    foreach(array_chunk($students,24) as $batch){
+        yield report_parent_letters_html($batch,$today,$messages,$draft['signatories']??[],$draft['layout_version']??1,$draft['body']??[],embedLogo:false);
+    }
+})();
+$pdf=global_report_render_pdf_fragments($documents,'portrait',numberPages:false);
 header('Cache-Control: no-store, private');
-$pdf->stream($safeName.'.pdf',['Attachment'=>(($_GET['download']??'')==='1')]);
+header('Content-Type: application/pdf');
+header(\Dompdf\Helpers::buildContentDispositionHeader(($_GET['download']??'')==='1'?'attachment':'inline',$safeName.'.pdf'));
+header('Content-Length: '.strlen($pdf));
+echo $pdf;

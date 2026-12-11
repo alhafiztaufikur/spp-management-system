@@ -60,7 +60,10 @@ try {
         }
         $allowInactive = true;
     }
-    if(($_SERVER['REQUEST_METHOD']??'GET')==='GET')lb_scope_student_read($koneksi,$noInduk);
+    if(($_SERVER['REQUEST_METHOD']??'GET')==='GET'){
+        lb_scope_student_read($koneksi,$noInduk);
+        $GLOBALS['lb_read_projection'][$koneksi->thread_id]=true;
+    }
 
     $published = spp_billing_schema_ready($koneksi);
     $status = $published

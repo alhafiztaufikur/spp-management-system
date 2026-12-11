@@ -5,7 +5,6 @@ require_once 'koneksi.php';
 require_once 'includes/auth.php';
 require_once 'includes/daftar_ulang.php';
 require_once 'includes/du_master_service.php';
-require_once 'includes/reports.php';
 require_once 'includes/master_workspace_ui.php';
 require_once 'includes/master_year_limit.php';
 requireRole(['admin', 'kasir']);
@@ -15,23 +14,11 @@ if (empty($_SESSION['csrf_master_du'])) $_SESSION['csrf_master_du'] = bin2hex(ra
 
 function master_du_e($value): string { return htmlspecialchars((string)$value, ENT_QUOTES, 'UTF-8'); }
 
-function master_du_redirect(string $year): void { header('Location: master_daftar_ulang.php?tahun=' . urlencode($year)); exit; }
-function master_du_find_year(mysqli $db, string $label, bool $lock = false): ?array {
-    $stmt = $db->prepare('SELECT * FROM tahun_ajaran WHERE label = ? LIMIT 1' . ($lock ? ' FOR UPDATE' : ''));
-    $stmt->bind_param('s', $label); $stmt->execute();
-    $row = $stmt->get_result()->fetch_assoc(); $stmt->close();
-    return $row ?: null;
-}
-function master_du_year(mysqli $db, string $label, bool $lock = false): array {
-    $row = master_du_find_year($db, $label, $lock);
-    if (!$row) throw new RuntimeException('Tahun ajaran tidak ditemukan.');
-    return $row;
-}
-function master_du_ensure_year(mysqli $db, string $label): array {
+function master_du_redirect(string $year): void { header('Location: master_daftar_ulang.php?tahun=' . urlencode($year), true, 303); exit; }
+function master_du_ensure_year(mysqli $db, string $label): void {
     [$start, $end] = du_year_dates($label);
     $stmt = $db->prepare("INSERT INTO tahun_ajaran (label, tanggal_mulai, tanggal_selesai, status) VALUES (?, ?, ?, 'draft') ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)");
     $stmt->bind_param('sss', $label, $start, $end); $stmt->execute(); $stmt->close();
-    return master_du_year($db, $label);
 }
 
 $isPost = $_SERVER['REQUEST_METHOD'] === 'POST';
@@ -50,27 +37,37 @@ master_year_check($selectedYear, 'master_daftar_ulang.php', 'Daftar Ulang', $_SE
 $flash = $_SESSION['flash'] ?? null;
 unset($_SESSION['flash']);
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $token = (string)($_POST['csrf_token'] ?? '');
-    if (!hash_equals($_SESSION['csrf_master_du'], $token)) {
+if ($isPost) {
+    unset($_SESSION['du_rate_input']);
+    $token = $_POST['csrf_token'] ?? null;
+    if (!is_string($token) || !hash_equals($_SESSION['csrf_master_du'], $token)) {
         $_SESSION['flash'] = ['type' => 'error', 'msg' => 'Permintaan tidak valid atau sesi telah kedaluwarsa.'];
-        $_SESSION['du_rate_input']=['year'=>$selectedYear,'amounts'=>is_array($_POST['jumlah']??null)?$_POST['jumlah']:[]];
         master_du_redirect($selectedYear);
     }
-    $action = (string)($_POST['aksi'] ?? '');
+    $action = $_POST['aksi'] ?? null;
+    $saveRates = in_array($action, ['simpan_lengkapi','simpan_dan_terbitkan','terbitkan','simpan_tarif'], true);
+    $rateInput = $_POST['jumlah'] ?? [];
+    $versionMatches = false;
     try {
         $koneksi->begin_transaction();
-        if (in_array($action, ['simpan_lengkapi','simpan_dan_terbitkan', 'terbitkan','simpan_tarif'], true)) {
+        if ($saveRates && du_publishable_year($selectedYear)) {
             master_du_ensure_year($koneksi, $selectedYear);
         }
-        $year = master_du_year($koneksi, $selectedYear, true);
+        $year = hp_one($koneksi, 'SELECT id,label,status FROM tahun_ajaran WHERE label=? FOR UPDATE', [$selectedYear]);
+        if (!$year) throw new DomainException('Tahun ajaran tidak ditemukan.');
+        $yearId = (int)$year['id'];
+        $expectedVersion = $_POST['expected_du_master'] ?? null;
+        $version = du_master_version($koneksi, $year, du_master_rates($koneksi, $yearId));
+        if (!is_string($expectedVersion) || !hash_equals($version, $expectedVersion)) {
+            throw new DomainException('Tarif atau status tahun ajaran sudah berubah. Periksa data terbaru sebelum menyimpan kembali.');
+        }
+        $versionMatches = true;
         if ($action === 'simpan_dan_terbitkan' && $year['status'] !== 'draft') {
             throw new RuntimeException('Tahun ajaran sudah berubah sejak formulir dibuka. Muat ulang halaman.');
         }
-        $yearId = (int)$year['id'];
 
-        if(in_array($action,['simpan_lengkapi','simpan_dan_terbitkan','simpan_tarif','terbitkan'],true)){
-            $result=du_master_save_and_complete($koneksi,$yearId,$selectedYear,$_POST['jumlah']??[],(int)$_SESSION['admin_id']);
+        if ($saveRates) {
+            $result=du_master_save_and_complete($koneksi,$yearId,$selectedYear,$rateInput,(int)$_SESSION['admin_id']);
             $details=[];
             foreach(['rates_saved'=>'Tarif disimpan','created'=>'Tagihan baru','existing'=>'Tagihan existing dipertahankan','covered_psb'=>'Siswa tercakup PSB','conflicts'=>'Konflik DU tersendiri','unpaid_bills_aligned'=>'Tagihan belum dibayar disesuaikan','unknown'=>'Siswa belum dapat diterbitkan'] as $key=>$label){
                 $details[]=['label'=>$label,'value'=>(int)$result[$key]];
@@ -93,67 +90,51 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } else {
             throw new RuntimeException('Aksi Master Daftar Ulang tidak dikenal.');
         }
-        if(in_array($action,['tutup','buka'],true))du_master_sync_legacy($koneksi);
         $koneksi->commit();
     } catch (Throwable $error) {
         $koneksi->rollback();
         $_SESSION['flash'] = ['type'=>'error','msg'=>$error->getMessage()];
-        $_SESSION['du_rate_input']=['year'=>$selectedYear,'amounts'=>is_array($_POST['jumlah']??null)?$_POST['jumlah']:[]];
+        if ($versionMatches && $saveRates && du_publishable_year($selectedYear) && is_array($rateInput)) {
+            $_SESSION['du_rate_input'] = ['version'=>$version, 'amounts'=>$rateInput];
+        }
     }
     master_du_redirect($selectedYear);
 }
 
-// This read model uses annual evidence; publication above retains the full engine.
-if(($_SERVER['REQUEST_METHOD']??'')==='GET'){
-    $GLOBALS['lb_report_compact'][$koneksi->thread_id]=true;
-    $GLOBALS['lb_read_projection'][$koneksi->thread_id]=true;
-    lb_master_read($koneksi,$selectedYear,'du');
-}
 $inputState=$_SESSION['du_rate_input']??null;unset($_SESSION['du_rate_input']);
 require_once __DIR__.'/includes/read_session.php';read_session_release();
-$yearRowsRaw = $koneksi->query('SELECT * FROM tahun_ajaran ORDER BY label DESC')->fetch_all(MYSQLI_ASSOC);
-$yearRowsByLabel = [];
-foreach ($yearRowsRaw as $yearRow) $yearRowsByLabel[$yearRow['label']] = $yearRow;
-$currentStart = (int)substr(du_current_academic_year(), 0, 4);
+$yearRowsByLabel = array_column(hp_rows($koneksi, 'SELECT id,label,status FROM tahun_ajaran'), null, 'label');
+$year = $yearRowsByLabel[$selectedYear] ?? ['id'=>0,'label'=>$selectedYear,'status'=>'draft'];
+$yearId = (int)$year['id'];
+$currentYear = du_current_academic_year();
+$currentStart = (int)substr($currentYear, 0, 4);
 for ($offset=-2; $offset<=3; $offset++) {
     $start=$currentStart+$offset; $label=$start.'/'.($start+1);
     if (!isset($yearRowsByLabel[$label])) $yearRowsByLabel[$label]=['label'=>$label,'status'=>'draft'];
 }
-if (!isset($yearRowsByLabel[$selectedYear])) $yearRowsByLabel[$selectedYear]=['label'=>$selectedYear,'status'=>'draft'];
+if (!isset($yearRowsByLabel[$selectedYear])) $yearRowsByLabel[$selectedYear]=$year;
 krsort($yearRowsByLabel); $yearRows=array_values($yearRowsByLabel);
-$year=master_du_find_year($koneksi,$selectedYear) ?? ['id'=>0,'label'=>$selectedYear,'status'=>'draft'];
-$yearId=(int)$year['id'];
 
 [$firstLevel, $lastLevel] = unit_level_bounds();
-$masters=array_fill($firstLevel,$lastLevel-$firstLevel+1,0.0);$masterIds=[];
-$stmt=$koneksi->prepare('SELECT id,kelas,Jumlah FROM Daftar_ulang WHERE tahun_ajaran_id=? ORDER BY CAST(kelas AS UNSIGNED)');
-$stmt->bind_param('i',$yearId); $stmt->execute(); $result=$stmt->get_result();
-while($row=$result->fetch_assoc()){$masters[(int)$row['kelas']]=(float)$row['Jumlah'];$masterIds[(int)$row['kelas']]=(int)$row['id'];}
-$stmt->close();
-
-$activeByClass=array_fill($firstLevel,$lastLevel-$firstLevel+1,0);
-$result=$koneksi->query("SELECT KELAS,COUNT(*) total FROM siswa WHERE is_active=1 AND CAST(KELAS AS UNSIGNED) " . unit_level_between_sql() . " GROUP BY KELAS");
-while($row=$result->fetch_assoc()) $activeByClass[(int)$row['KELAS']]=(int)$row['total'];
-if($selectedYear===du_next_year()||du_has_advance_bills($koneksi,$selectedYear)){
-    $activeByClass=array_fill($firstLevel,$lastLevel-$firstLevel+1,0);
-    foreach(du_target_roster($koneksi,$selectedYear) as $r){if($r['grade']!==null)$activeByClass[$r['grade']]++;}
+$rates = du_master_rates($koneksi, $yearId);
+$version = du_master_version($koneksi, $year, $rates);
+$summary = du_master_summary($koneksi, $yearId, $selectedYear);
+$masterBases = $rates ? ldu_master_bases($koneksi, $yearId) : [];
+$hasPsbCard = false;
+if (du_psb_schema_ready($koneksi)) {
+    $hasPsbCard = $selectedYear >= $currentYear;
+    $firstRate = lf_cents($rates[$firstLevel]['Jumlah'] ?? '0');
+    if (!$hasPsbCard && $yearId && !$firstRate && !isset($summary['totals'][$firstLevel])) {
+        $GLOBALS['lb_read_projection'][$koneksi->thread_id] = true;
+        lb_master_read($koneksi, $selectedYear, 'du');
+        foreach (du_psb_states($koneksi, $selectedYear, savedOnly:true) as $state) {
+            if ($state['covered_psb'] && $state['placement']['is_active']) {
+                $hasPsbCard = true;
+                break;
+            }
+        }
+    }
 }
-
-$billSummary=['total'=>0.0];
-$issuedByClass=array_fill($firstLevel,$lastLevel-$firstLevel+1,0.0);$issuedCountByClass=array_fill($firstLevel,$lastLevel-$firstLevel+1,0);$activeIssuedByClass=array_fill($firstLevel,$lastLevel-$firstLevel+1,0);
-foreach(lf_rows($koneksi,"SELECT kelas_snapshot,COUNT(*) bills,SUM(nominal_tagihan) total FROM tagihan_daftar_ulang WHERE tahun_ajaran_id=? AND status='open' GROUP BY kelas_snapshot",[$yearId]) as $b){$grade=(int)$b['kelas_snapshot'];$issuedByClass[$grade]=($issuedByClass[$grade]??0)+(float)$b['total'];$issuedCountByClass[$grade]=($issuedCountByClass[$grade]??0)+(int)$b['bills'];$billSummary['total']+=(float)$b['total'];}
-require_once __DIR__.'/includes/legacy_du.php';
-// Unknown obligations only affect a priced class with no issued bills. Existing
-// bills already supply the displayed total; unset rates always display a dash.
-$needsUnknownCheck=false;
-foreach($masters as $grade=>$amount){if($amount>0&&empty($issuedCountByClass[$grade])){$needsUnknownCheck=true;break;}}
-$duPlan=$needsUnknownCheck&&$selectedYear===ldu_target_year()?ldu_plan($koneksi,$selectedYear):['positions'=>[]];
-$duUnknownByClass=[];foreach($duPlan['positions'] as $p)if(!$p['known']||$p['reason']!==null){$level=(int)($p['placement']['kelas']??0);$duUnknownByClass[$level]=($duUnknownByClass[$level]??0)+1;}
-$masterBases=ldu_master_bases($koneksi,$yearId);
-$activeBillRows=hp_rows($koneksi,"SELECT t.kelas_snapshot KELAS,COUNT(DISTINCT s.id) n FROM siswa s JOIN tagihan_daftar_ulang t ON t.unit_id=s.unit_id AND t.no_induk=s.NO_INDUK WHERE s.is_active=1 AND t.tahun_ajaran_id=? AND t.status='open' GROUP BY t.kelas_snapshot",[$yearId]);
-foreach($activeBillRows as $r)$activeIssuedByClass[(int)$r['KELAS']]=(int)$r['n'];
-$coveredByClass=array_fill($firstLevel,$lastLevel-$firstLevel+1,0);
-foreach(du_psb_states($koneksi,$selectedYear) as $state){if($state['covered_psb']&&!empty($state['placement']['is_active']))$coveredByClass[(int)$state['placement']['kelas']]++;}
 $canEdit=$year['status']!=='closed'&&du_publishable_year($selectedYear)&&($selectedYear!==du_next_year()||du_advance_schema_ready($koneksi));
 ?>
 <!DOCTYPE html>
@@ -183,8 +164,16 @@ $canEdit=$year['status']!=='closed'&&du_publishable_year($selectedYear)&&($selec
         <?php foreach($yearRows as $yr): ?><option value="<?= master_du_e($yr['label']) ?>" <?= $yr['label']===$selectedYear?'selected':'' ?>><?= master_du_e($yr['label']) ?></option><?php endforeach; ?>
       </select><noscript><button type="submit" class="btn btn-ghost">Tampilkan</button></noscript></form>
       <div class="du-year-state"><span class="du-year-state-label">Status:</span><span class="du-year-status is-<?= master_du_e($year['status']) ?>"><span class="du-year-status-dot" aria-hidden="true"></span><?= master_du_e(['draft'=>'Belum terbit','published'=>'Sudah terbit','closed'=>'Tertutup'][$year['status']]) ?></span></div>
-      <?php if($year['status']==='published'): ?><form method="post" data-dialog-confirm="Tutup tahun ajaran? Tarif dan penerbitan akan dikunci. Tunggakan tetap dapat dibayar."><input type="hidden" name="csrf_token" value="<?= master_du_e($_SESSION['csrf_master_du']) ?>"><input type="hidden" name="aksi" value="tutup"><input type="hidden" name="tahun_ajaran" value="<?= master_du_e($selectedYear) ?>"><button class="btn btn-ghost" type="submit"><?= master_workspace_icon('lock') ?>Tutup Tahun Ajaran</button></form><?php endif; ?>
-      <?php if($year['status']==='closed'): ?><form method="post" data-dialog-confirm="Buka kembali tahun ajaran? Histori pembayaran tetap dipertahankan."><input type="hidden" name="csrf_token" value="<?= master_du_e($_SESSION['csrf_master_du']) ?>"><input type="hidden" name="aksi" value="buka"><input type="hidden" name="tahun_ajaran" value="<?= master_du_e($selectedYear) ?>"><button class="btn btn-ghost" type="submit"><?= master_workspace_icon('reset') ?>Buka Kembali</button></form><?php endif; ?>
+      <?php if($year['status']==='published' || $year['status']==='closed'):
+        $closing = $year['status']==='published'; ?>
+      <form method="post" data-dialog-confirm="<?= $closing?'Tutup tahun ajaran? Tarif dan penerbitan akan dikunci. Tunggakan tetap dapat dibayar.':'Buka kembali tahun ajaran? Histori pembayaran tetap dipertahankan.' ?>">
+        <input type="hidden" name="csrf_token" value="<?= master_du_e($_SESSION['csrf_master_du']) ?>">
+        <input type="hidden" name="aksi" value="<?= $closing?'tutup':'buka' ?>">
+        <input type="hidden" name="tahun_ajaran" value="<?= master_du_e($selectedYear) ?>">
+        <input type="hidden" name="expected_du_master" value="<?= master_du_e($version) ?>">
+        <button class="btn btn-ghost" type="submit"><?= master_workspace_icon($closing?'lock':'reset') ?><?= $closing?'Tutup Tahun Ajaran':'Buka Kembali' ?></button>
+      </form>
+      <?php endif; ?>
     </div>
   </div>
 </section>
@@ -194,30 +183,35 @@ $canEdit=$year['status']!=='closed'&&du_publishable_year($selectedYear)&&($selec
     <input type="hidden" name="csrf_token" value="<?= master_du_e($_SESSION['csrf_master_du']) ?>">
     <input type="hidden" name="aksi" value="simpan_lengkapi">
     <input type="hidden" name="tahun_ajaran" value="<?= master_du_e($selectedYear) ?>">
+    <input type="hidden" name="expected_du_master" value="<?= master_du_e($version) ?>">
     <div class="du-rate-grid">
       <?php for($c=$firstLevel;$c<=$lastLevel;$c++):
-        $basis=$masters[$c]>0?(isset($masterBases[$masterIds[$c]??0])?'Tarif admin':'Tarif Legacy'):'Belum ditetapkan';
-        $value=$masters[$c]>0?number_format($masters[$c],round($masters[$c],2)==round($masters[$c])?0:2,',','.') : '';
-        if(($inputState['year']??'')===$selectedYear&&isset($inputState['amounts'][$c])&&is_scalar($inputState['amounts'][$c]))$value=mb_substr((string)$inputState['amounts'][$c],0,80);
+        $rate = isset($rates[$c]) ? lf_cents($rates[$c]['Jumlah']) : 0;
+        $basis = $rate>0 ? (isset($masterBases[$rates[$c]['id']]) ? 'Tarif admin' : 'Tarif Legacy') : 'Belum ditetapkan';
+        $savedValue = $rate>0 ? du_master_money($rate) : '';
+        $value = $savedValue;
+        $draft = $inputState['amounts'][$c] ?? null;
+        if (($inputState['version'] ?? '') === $version && is_scalar($draft)) $value=mb_substr((string)$draft,0,80);
+        $active = $summary['active'][$c] ?? 0;
       ?>
-      <?php if($c===$firstLevel&&du_psb_schema_ready($koneksi)&&($selectedYear>=du_current_academic_year()||$coveredByClass[$c]>0)): ?>
+      <?php if($c===$firstLevel&&$hasPsbCard): ?>
       <article class="du-rate-card du-psb-card" data-du-rate-card>
-        <div class="du-rate-card-heading"><div><h3>Kelas <?= $c ?></h3><small><?= $activeByClass[$c] ?> siswa aktif</small></div></div>
+        <div class="du-rate-card-heading"><div><h3>Kelas <?= $c ?></h3><small><?= $active ?> siswa aktif</small></div></div>
         <div class="du-psb-heading"><span><?= master_workspace_icon('layers') ?></span><h4>Tercakup PSB</h4></div>
         <input type="hidden" name="jumlah[<?= $c ?>]" value="0">
       </article>
       <?php continue; endif; ?>
-      <article class="du-rate-card <?= $masters[$c]<=0?'du-rate-unset':'' ?>" data-du-rate-card>
-        <div class="du-rate-card-heading"><div><h3>Kelas <?= $c ?></h3><small><?= $activeByClass[$c] ?> siswa aktif</small></div><span class="du-tariff-basis"><?= master_du_e($basis) ?></span></div>
+      <article class="du-rate-card <?= $rate<=0?'du-rate-unset':'' ?>" data-du-rate-card>
+        <div class="du-rate-card-heading"><div><h3>Kelas <?= $c ?></h3><small><?= $active ?> siswa aktif</small></div><span class="du-tariff-basis"><?= master_du_e($basis) ?></span></div>
         <label class="du-rate-label" for="du-rate-<?= $c ?>">Tarif per siswa</label>
-        <div class="du-rate-input-wrap"><span aria-hidden="true">Rp</span><input id="du-rate-<?= $c ?>" class="field-input rupiah-input" name="jumlah[<?= $c ?>]" inputmode="decimal" autocomplete="off" value="<?= master_du_e($value) ?>" placeholder="Masukkan nominal" data-saved-value="<?= master_du_e($value) ?>" <?= !$canEdit?'disabled':'' ?>></div>
-        <p class="du-class-progress"><?php if($activeByClass[$c]>0): ?><strong><?= $activeIssuedByClass[$c] ?> dari <?= $activeByClass[$c] ?> siswa</strong> memiliki tagihan<?php else: ?>Belum ada siswa aktif di kelas ini.<?php endif; ?></p>
-        <div class="du-rate-estimate"><span>Total tagihan tercatat</span><strong><?= ($masters[$c]<=0||(!empty($duUnknownByClass[$c])&&!$issuedCountByClass[$c]))?'-':'Rp '.number_format($issuedByClass[$c],0,',','.') ?></strong></div>
+        <div class="du-rate-input-wrap"><span aria-hidden="true">Rp</span><input id="du-rate-<?= $c ?>" class="field-input rupiah-input" name="jumlah[<?= $c ?>]" inputmode="decimal" autocomplete="off" value="<?= master_du_e($value) ?>" placeholder="Masukkan nominal" data-saved-value="<?= master_du_e($savedValue) ?>" <?= !$canEdit?'disabled':'' ?>></div>
+        <p class="du-class-progress"><?php if($active>0): ?><strong><?= $summary['issued'][$c] ?? 0 ?> dari <?= $active ?> siswa</strong> memiliki tagihan<?php else: ?>Belum ada siswa aktif di kelas ini.<?php endif; ?></p>
+        <div class="du-rate-estimate"><span>Total tagihan tercatat</span><strong><?= isset($summary['totals'][$c])?'Rp '.du_master_money($summary['totals'][$c]):'-' ?></strong></div>
       </article>
       <?php endfor; ?>
     </div>
     <div class="du-save-footer">
-      <div><span>Total Tagihan DU Terpisah</span><strong data-du-issued-total>Rp <?= number_format((float)$billSummary['total'],0,',','.') ?></strong></div>
+      <div><span>Total Tagihan DU Terpisah</span><strong data-du-issued-total>Rp <?= du_master_money($summary['total']) ?></strong></div>
       <div class="du-save-action">
         <?php if($canEdit): ?><button class="btn btn-primary" type="submit" id="du-rate-submit"><?= master_workspace_icon('save') ?><span data-du-submit-label>Simpan Tarif &amp; Lengkapi Tagihan</span></button><small data-du-unsaved hidden role="status">Perubahan belum disimpan.</small><?php else: ?><span class="recap-status is-unpaid"><?= $year['status']==='closed'?'Tahun ajaran tertutup':'Hanya baca' ?></span><?php endif; ?>
       </div>

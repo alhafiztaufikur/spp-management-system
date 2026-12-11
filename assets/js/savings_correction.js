@@ -3,22 +3,47 @@
   'use strict';
   const detail=document.getElementById('sw-history-detail');if(!detail)return;
   const money=value=>'Rp '+Number(value||0).toLocaleString('id-ID');
-  const digitsOf=value=>value.replace(/\./g,'').replace(',','.');
+  const wholeAmount=/^(?:[0-9]+|[1-9][0-9]{0,2}(?:\.[0-9]{3})+)$/;
+  const decimalDot=value=>/^\d+\.\d{1,2}$/.test(value);
+  const rupiahFormat=value=>/^(?:[0-9]+|[1-9][0-9]{0,2}(?:\.[0-9]{3})+)(?:,[0-9]{1,2})?$/.test(value)||decimalDot(value);
+  const digitsOf=value=>decimalDot(value)?value:value.replace(/\./g,'').replace(',','.');
+  function pendingDecimal(input){
+    const value=input.value,last=value.lastIndexOf('.');
+    if(!input.dataset.decimalDot||last<0||!wholeAmount.test(value.slice(0,last)))return null;
+    const fraction=value.slice(last+1);
+    return /^\d{0,2}$/.test(fraction)?value.slice(0,last)+','+fraction:null;
+  }
+  function finishDecimal(input){
+    const value=pendingDecimal(input);
+    delete input.dataset.decimalDot;
+    if(value&&!value.endsWith(','))input.value=value;
+  }
   function validateAmount(input){
-    const raw=input.value;
-    const valid=/^(?:[0-9]{1,12}|[1-9][0-9]{0,2}(?:\.[0-9]{3}){1,3})(?:,[0-9]{1,2})?$/.test(raw)&&digitsOf(raw).split('.')[0].length<=12&&Number(digitsOf(raw))>0;
-    input.setCustomValidity(valid?'':'Isi nominal rupiah positif, maksimal 12 digit dan dua desimal, misalnya 90.000,50.');
+    const raw=pendingDecimal(input)??input.value;
+    const canonical=digitsOf(raw);
+    const unchanged=Number(canonical)===Number(input.form.dataset.originalAmount);
+    const valid=rupiahFormat(raw)&&canonical.split('.')[0].length<=13
+      && (canonical.split('.')[0].length<=12||unchanged) && Number(canonical)>0;
+    input.setCustomValidity(valid?'':'Isi nominal perubahan maksimal 12 digit dan dua desimal. Nominal asal dapat dipertahankan.');
     return valid;
   }
   detail.addEventListener('input',event=>{
     const input=event.target.closest('[data-savings-amount]');if(!input)return;
     const value=input.value,position=input.selectionStart??value.length;
-    if(value.includes(',')){validateAmount(input);return;}
+    if(event.data==='.'&&value.endsWith('.')&&wholeAmount.test(value.slice(0,-1)))input.dataset.decimalDot='1';
+    if(value.includes(',')||pendingDecimal(input)!==null
+      ||decimalDot(value)&&(event.data===value||['insertFromPaste','insertFromDrop'].includes(event.inputType))){
+      validateAmount(input);return;
+    }
+    delete input.dataset.decimalDot;
     const count=value.slice(0,position).replace(/\D/g,'').length;
     // Do not silently reinterpret decimal, signed, or pasted malformed amounts.
-    if(!/^[0-9.]*$/.test(value)){validateAmount(input);return;}
-    const digits=digitsOf(value);
-    if(digits.length>12){validateAmount(input);return;}
+    const editingDigit=event.inputType?.startsWith('delete')||/^[0-9]$/.test(event.data||'')||!(event instanceof InputEvent);
+    if(!/^(?:[0-9]+(?:\.[0-9]+)*)?$/.test(value)||value&&!editingDigit&&!rupiahFormat(value)){
+      validateAmount(input);return;
+    }
+    const digits=value.replace(/\./g,'');
+    if(digits.length>13){validateAmount(input);return;}
     const formatted=digits.replace(/\B(?=(\d{3})+(?!\d))/g,'.');
     input.value=formatted;
     let caret=0,seen=0;
@@ -28,9 +53,13 @@
   detail.addEventListener('paste',event=>{
     const input=event.target.closest('[data-savings-amount]');if(!input)return;
     const text=event.clipboardData?.getData('text');if(text===undefined)return;
-    if(!/^(?:[0-9]+|[1-9][0-9]{0,2}(?:\.[0-9]{3})+)(?:,[0-9]{1,2})?$/.test(text)){
+    if(!rupiahFormat(text.trim())){
       event.preventDefault();input.setCustomValidity('Format tempelan tidak valid. Gunakan angka atau format seperti 90.000.');input.reportValidity();
     }
+  });
+  detail.addEventListener('focusout',event=>{
+    const input=event.target.closest('[data-savings-amount]');if(!input)return;
+    finishDecimal(input);validateAmount(input);
   });
   let active=null,opener=null,activityController=null,activityGeneration=0;
   const activity=document.createElement('dialog');activity.className='sw-confirm-dialog sw-activity-dialog';
@@ -46,6 +75,13 @@
     else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}
   });
   const restore=()=>{if(opener?.isConnected)opener.focus({preventScroll:true});};
+  window.addEventListener('pageshow',event=>{
+    if(!event.persisted||active?.getAttribute('aria-busy')!=='true')return;
+    active.removeAttribute('aria-busy');
+    const form=active.querySelector('[data-savings-confirm]');
+    if(form)delete form.dataset.savingsSending;
+    active.close();
+  });
   activity.addEventListener('close',()=>{activityController?.abort();activityGeneration++;restore();});
   activity.querySelector('[data-activity-close]').addEventListener('click',()=>activity.close());
   new MutationObserver(()=>{
@@ -74,10 +110,16 @@
     const form=event.target.closest('[data-savings-confirm]');if(!form)return;
     if(form.dataset.savingsSending){event.preventDefault();return;}
     const amount=form.querySelector('[data-savings-amount]');
+    if(amount)finishDecimal(amount);
     if(amount&&!validateAmount(amount)){event.preventDefault();amount.reportValidity();return;}
     if(form.dataset.savingsConfirmed==='1'){
       delete form.dataset.savingsConfirmed;form.dataset.savingsSending='1';
-      setTimeout(()=>active?.querySelectorAll('button').forEach(b=>b.disabled=true),0);return;
+      const dialog=form.closest('dialog');
+      dialog?.setAttribute('aria-busy','true');
+      const accept=dialog?.querySelector('[data-sw-accept]');
+      if(accept)accept.textContent=form.elements.action.value==='direct_hapus'?'Menghapus…':'Menyimpan…';
+      dialog?.querySelectorAll('.sw-review-stage button').forEach(button=>button.disabled=true);
+      return;
     }
     event.preventDefault();if(!form.reportValidity())return;
     const dialog=form.closest('dialog');if(!dialog?.open)return;

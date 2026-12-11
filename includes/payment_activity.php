@@ -129,7 +129,7 @@ function payment_activity_changes(?array $before, ?array $after): array
         $normal = static function(array $rows): string {
             $result=[];
             foreach ($rows as $row) {
-                $r=[]; foreach (['tagihan_daftar_ulang_id','tagihan_biaya_lain_id','nama_biaya_snapshot','jumlah','nominal','keterangan','th_ajaran'] as $key)
+                $r=[]; foreach (['tagihan_daftar_ulang_id','tagihan_biaya_lain_id','nama_biaya_snapshot','jumlah','nominal','keterangan','th_ajaran','category','label','amount'] as $key)
                     if (isset($row[$key])) $r[$key]=$row[$key];
                 $result[]=$r;
             }

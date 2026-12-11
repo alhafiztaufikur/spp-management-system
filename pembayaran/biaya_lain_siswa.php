@@ -32,9 +32,11 @@ try {
     $stmt->close();
     if (!$studentExists) throw new RuntimeException('Siswa tidak ditemukan atau sudah tidak aktif.');
 
+    $visibleBills = $_GET['visible_bills'] ?? '';
+    $visibleBills = is_string($visibleBills) && strlen($visibleBills) < 4096 ? explode(',', $visibleBills) : [];
     $rows = [];
     foreach (other_fee_open_bills($koneksi, $noInduk) as $bill) {
-        if ((float)($bill['sisa'] ?? 0) <= 0.001) continue;
+        if ((float)($bill['sisa'] ?? 0) <= 0.001 && !in_array((string)$bill['id'], $visibleBills, true)) continue;
         $rows[] = [
             'id' => (int)$bill['id'],
             'master_id' => (int)$bill['master_biaya_lain_id'],

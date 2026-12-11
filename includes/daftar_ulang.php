@@ -439,6 +439,7 @@ function du_sync_open_bills_for_master_rate(
     $stmt->close();
 
     $affected = 0;
+    $newCents = lb_result_cents($newAmount);
     foreach ($bills as $bill) {
         if((float)$bill['paid']>0.001||lb_du_credit($db,(string)$bill['no_induk'],$yearLabel)>0.001)continue;
         $issued=du_find_bill_by_id($db,(int)$bill['id'],0,true);
@@ -462,14 +463,13 @@ function du_sync_open_bills_for_master_rate(
             if (!$usesOldClassRate) continue;
         }
 
-        $paid = (float)$bill['paid'];
-        if ($paid > $newAmount + .001) {
-            throw new RuntimeException('Nominal baru lebih kecil daripada cicilan siswa yang sudah masuk.');
-        }
+        $discount = max(0, lf_cents($bill['nominal_awal']) - lf_cents($bill['nominal_tagihan']));
+        if ($discount > $newCents) continue;
         $billId = (int)$bill['id'];
         $stmt = $db->prepare('UPDATE tagihan_daftar_ulang SET nominal_awal=?,nominal_tagihan=? WHERE id=?');
-        $netAmount=max(0,$newAmount-max(0,(float)$bill['nominal_awal']-(float)$bill['nominal_tagihan']));
-        $stmt->bind_param('ddi', $newAmount, $netAmount, $billId);
+        $gross = lf_money($newCents);
+        $net = lf_money($newCents - $discount);
+        $stmt->bind_param('ssi', $gross, $net, $billId);
         $stmt->execute();
         $stmt->close();
         if ($isCurrentYear && !$source) du_sync_student_legacy_from_bill($db, $billId);
@@ -478,8 +478,8 @@ function du_sync_open_bills_for_master_rate(
     return $affected;
 }
 
-function du_create_bill_for_placement(mysqli $db, int $placementId, bool $syncLegacy = true, bool $publishing = false): ?int {
-    $stmt = $db->prepare("SELECT sta.id, sta.tahun_ajaran_id, sta.no_induk, sta.kelas, sta.status AS placement_status,
+function du_create_bill_for_placement(mysqli $db, int $placementId, bool $syncLegacy = true, bool $publishing = false, bool $allowMissingTariff = false): ?int {
+    $stmt = $db->prepare("SELECT sta.id, sta.unit_id, sta.tahun_ajaran_id, sta.no_induk, sta.kelas, sta.status AS placement_status,
                                 ta.label, ta.status AS year_status, du.id AS master_id, du.Jumlah,
                                 s.DAFTAR_ULANG,s.potong_du,s.tot_du
                          FROM siswa_tahun_ajaran sta
@@ -498,15 +498,22 @@ function du_create_bill_for_placement(mysqli $db, int $placementId, bool $syncLe
         $advance=hp_one($db,'SELECT id FROM tagihan_daftar_ulang WHERE no_induk=? AND tahun_ajaran_id=? AND penempatan_asal_id IS NOT NULL',[$row['no_induk'],$row['tahun_ajaran_id']]);
         if($advance){du_bind_advance_placement($db,$placementId);return (int)$advance['id'];}
     }
-    du_psb_invalidate($db);$psbState=du_psb_state($db,(string)$row['no_induk'],(string)$row['label']);
-    if($psbState['covered_psb']){du_psb_reconcile($db,(string)$row['label'],(int)($_SESSION['admin_id']??0),$placementId);return null;}
-    if($psbState['conflict']){
-        $existing=hp_one($db,'SELECT id FROM tagihan_daftar_ulang WHERE penempatan_id=?',[$placementId]);
-        return $existing?(int)$existing['id']:null;
+    du_psb_invalidate($db);
+    if (du_psb_initial_grade((int)$row['unit_id'], $row['kelas'])) {
+        $psbState = du_psb_state($db, $row['no_induk'], $row['label'], (int)$row['unit_id'], singleStudent:true);
+        if ($psbState['covered_psb']) {
+            du_psb_reconcile($db, $row['label'], (int)($_SESSION['admin_id'] ?? 0), $placementId);
+            return null;
+        }
+        if ($psbState['conflict']) {
+            $existing = hp_one($db, 'SELECT id FROM tagihan_daftar_ulang WHERE penempatan_id=?', [$placementId]);
+            return $existing ? (int)$existing['id'] : null;
+        }
     }
     if($row['year_status'] !== 'published' && !($publishing && $row['year_status']==='draft'))return null;
     require_once __DIR__.'/legacy_full_read.php';if(lful_is_covered($db,(string)$row['no_induk'],'daftar_ulang',(string)$row['label']))return null;
     if (!$row['master_id'] || (float)$row['Jumlah'] <= 0) {
+        if ($allowMissingTariff) return null;
         throw new RuntimeException('Tarif Daftar Ulang untuk kelas penempatan siswa belum tersedia.');
     }
     $yearId = (int)$row['tahun_ajaran_id'];
@@ -562,15 +569,28 @@ function du_publish_year_from_active_students(mysqli $db, int $yearId, string $l
         lf_query($db,"INSERT INTO siswa_tahun_ajaran(tahun_ajaran_id,no_induk,kelas,master_kelas_id,kelas_rombel_snapshot,spp_perbulan_snapshot,komite_snapshot,status) SELECT ?,s.NO_INDUK,s.KELAS,s.master_kelas_id,CONCAT(s.KELAS,COALESCE(m.kode_rombel,'')),s.SPP_PERBULAN,s.POMG,'aktif' FROM siswa s LEFT JOIN master_kelas m ON m.id=s.master_kelas_id AND m.unit_id=s.unit_id WHERE s.is_active=1 AND s.KELAS IN $regular AND NOT EXISTS(SELECT 1 FROM siswa_tahun_ajaran p WHERE p.unit_id=s.unit_id AND p.no_induk=s.NO_INDUK  ) AND NOT EXISTS(SELECT 1 FROM legacy_op_owners o WHERE o.student_id=s.id AND o.unit_id=s.unit_id)",[$yearId]);
         // Explicit publication still serves native students added after migration.
         du_psb_invalidate($db);
-        foreach(hp_rows($db,"SELECT p.id,p.no_induk FROM siswa_tahun_ajaran p JOIN siswa s ON s.NO_INDUK=p.no_induk AND s.unit_id=p.unit_id WHERE p.tahun_ajaran_id=? AND p.status='aktif' AND s.is_active=1 AND NOT EXISTS(SELECT 1 FROM legacy_op_owners o WHERE o.student_id=s.id AND o.unit_id=s.unit_id)",[$yearId]) as $p){
-            if(hp_one($db,'SELECT id FROM tagihan_daftar_ulang WHERE no_induk=? AND tahun_ajaran_id=?',[$p['no_induk'],$yearId]))continue;
-            $psb=du_psb_state($db,(string)$p['no_induk'],$label);
-            if($psb['covered_psb'])continue;
-            if($psb['conflict']){$result['conflicts']++;continue;}
-            $hasRate=hp_one($db,'SELECT d.id FROM siswa_tahun_ajaran s JOIN Daftar_ulang d ON d.kelas=s.kelas AND d.tahun_ajaran_id=s.tahun_ajaran_id AND d.unit_id=s.unit_id WHERE s.id=? AND d.Jumlah>0',[$p['id']]);
-            if(!$hasRate){$result['unknown']++;continue;}
+        $nativeCreated = 0;
+        $candidates = hp_rows($db, "SELECT p.id,p.no_induk,p.unit_id,p.kelas,d.id AS rate_id
+            FROM siswa_tahun_ajaran p JOIN siswa s ON s.NO_INDUK=p.no_induk AND s.unit_id=p.unit_id
+            LEFT JOIN Daftar_ulang d ON d.kelas=p.kelas AND d.tahun_ajaran_id=p.tahun_ajaran_id AND d.unit_id=p.unit_id AND d.Jumlah>0
+            WHERE p.tahun_ajaran_id=? AND p.status='aktif' AND s.is_active=1
+            AND NOT EXISTS(SELECT 1 FROM legacy_op_owners o WHERE o.student_id=s.id AND o.unit_id=s.unit_id)
+            AND NOT EXISTS(SELECT 1 FROM tagihan_daftar_ulang t WHERE t.tahun_ajaran_id=p.tahun_ajaran_id
+                AND t.unit_id=p.unit_id AND t.no_induk=p.no_induk)", [$yearId]);
+        foreach ($candidates as $p) {
+            if (du_psb_initial_grade((int)$p['unit_id'], $p['kelas'])) {
+                $psb = du_psb_state($db, $p['no_induk'], $label, (int)$p['unit_id']);
+                if ($psb['covered_psb'] || $psb['conflict']) continue;
+            }
+            if (!$p['rate_id']) {$result['unknown']++;continue;}
             if(hp_one($db,"SELECT d.id FROM legacy_debts d JOIN legacy_debt_masters m ON m.id=d.master_id AND m.unit_id=d.unit_id JOIN siswa s ON s.id=d.student_id AND s.unit_id=d.unit_id WHERE s.NO_INDUK=? AND m.period=? AND m.component IN ('Daftar Ulang','DU')",[$p['no_induk'],$label]))continue;
-            if(du_create_bill_for_placement($db,(int)$p['id'],true,true)){$result['bills_created']++;du_publish_proven_legacy_year($db,$yearId,$label,(int)($_SESSION['admin_id']??0),'admin_tariff_students');}
+            if (du_create_bill_for_placement($db, (int)$p['id'], true, true)) $nativeCreated++;
+        }
+        if ($nativeCreated) {
+            $result['bills_created'] += $nativeCreated;
+            if ($year['status']==='draft') {
+                du_publish_proven_legacy_year($db, $yearId, $label, (int)($_SESSION['admin_id'] ?? 0), 'admin_tariff_students');
+            }
         }
         $coverage=du_psb_reconcile($db,$label,(int)($_SESSION['admin_id']??0));
         $result['covered_psb']=$coverage['covered_psb'];$result['conflicts']=$coverage['conflicts'];

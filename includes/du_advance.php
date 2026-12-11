@@ -28,22 +28,32 @@ function du_invalid_relation_sql(mysqli $db):string {
     $projection="(t.penempatan_id IS NULL AND a.id IS NOT NULL AND a.unit_id=t.unit_id AND a.no_induk=t.no_induk AND ty.label=t.tahun_ajaran_snapshot AND ty.label=CONCAT(CAST(LEFT(ay.label,4) AS UNSIGNED)+1,'/',CAST(RIGHT(ay.label,4) AS UNSIGNED)+1) AND CAST(t.kelas_snapshot AS UNSIGNED)=CAST(a.kelas AS UNSIGNED)+1 AND ((t.unit_id=1 AND a.kelas BETWEEN 1 AND 5) OR (t.unit_id=2 AND a.kelas BETWEEN 7 AND 8) OR (t.unit_id=3 AND a.kelas BETWEEN 10 AND 11)))";
     return "SELECT COUNT(*) FROM tagihan_daftar_ulang t LEFT JOIN siswa_tahun_ajaran p ON p.id=t.penempatan_id LEFT JOIN siswa_tahun_ajaran a ON a.id=t.penempatan_asal_id LEFT JOIN tahun_ajaran ay ON ay.id=a.tahun_ajaran_id AND ay.unit_id=a.unit_id LEFT JOIN tahun_ajaran ty ON ty.id=t.tahun_ajaran_id AND ty.unit_id=t.unit_id WHERE ty.id IS NULL OR ty.label<>t.tahun_ajaran_snapshot OR COALESCE(($normal OR $projection),0)=0";
 }
-function du_has_advance_bills(mysqli $db,string $year):bool {return du_advance_schema_ready($db)&&!empty(hp_one($db,'SELECT id FROM tagihan_daftar_ulang WHERE tahun_ajaran_snapshot=? AND penempatan_asal_id IS NOT NULL LIMIT 1',[$year]));}
 /** Read-only; actual destination wins over a projection, including already promoted pupils. */
 function du_target_roster(mysqli $db,string $year):array {
     $current=du_current_academic_year();$placements=[];$pending=[];
-    foreach(hp_rows($db,'SELECT p.*,y.label FROM siswa_tahun_ajaran p JOIN tahun_ajaran y ON y.id=p.tahun_ajaran_id AND y.unit_id=p.unit_id WHERE y.label IN (?,?)',[$year,$current]) as $p)$placements[$p['no_induk']][$p['label']]=$p;
-    if(du_advance_schema_ready($db))foreach(hp_rows($db,'SELECT * FROM tagihan_daftar_ulang WHERE tahun_ajaran_snapshot=? AND penempatan_asal_id IS NOT NULL',[$year]) as $b)$pending[$b['no_induk']]=$b;
+    $next = $year === du_next_year($current);
+    $past = $year < $current;
+    foreach(hp_rows($db,'SELECT p.id,p.no_induk,p.kelas,p.status,y.label FROM siswa_tahun_ajaran p
+        JOIN tahun_ajaran y ON y.id=p.tahun_ajaran_id AND y.unit_id=p.unit_id WHERE y.label IN (?,?)',[$year,$next?$current:$year]) as $p)$placements[$p['no_induk']][$p['label']]=$p;
+    if(du_advance_schema_ready($db))foreach(hp_rows($db,'SELECT no_induk,kelas_snapshot,penempatan_asal_id FROM tagihan_daftar_ulang
+        WHERE tahun_ajaran_snapshot=? AND penempatan_asal_id IS NOT NULL',[$year]) as $b)$pending[$b['no_induk']]=$b;
     [$first,$last]=unit_level_bounds();$out=[];
-    foreach(hp_rows($db,'SELECT s.id,s.unit_id,s.NO_INDUK,s.KELAS,s.master_kelas_id FROM siswa s LEFT JOIN master_kelas m ON m.id=s.master_kelas_id AND m.unit_id=s.unit_id WHERE s.is_active=1 AND s.legacy_pending=0 AND CAST(s.KELAS AS UNSIGNED) BETWEEN ? AND ? AND (m.id IS NULL OR m.jenis=\'reguler\')',[$first,$last]) as $s){
+    $students = 'SELECT s.id,s.unit_id,s.NO_INDUK,s.KELAS FROM siswa s';
+    $eligible = $past ? '' : " AND CAST(s.KELAS AS UNSIGNED) BETWEEN ? AND ? AND (m.id IS NULL OR m.jenis='reguler')";
+    if (!$past) $students .= ' LEFT JOIN master_kelas m ON m.id=s.master_kelas_id AND m.unit_id=s.unit_id';
+    foreach(hp_rows($db,$students.' WHERE s.is_active=1 AND s.legacy_pending=0'.$eligible,$past ? [] : [$first,$last]) as $s){
         $nis=$s['NO_INDUK'];$target=$placements[$nis][$year]??null;$source=$placements[$nis][$current]??null;$bill=$pending[$nis]??null;$grade=null;$origin=null;$reason=null;
-        if($target){if($target['status']!=='aktif')continue;$grade=(int)$target['kelas'];}
+        if($target){
+            if($target['status']==='dibatalkan'||(!$past&&$target['status']!=='aktif'))continue;
+            $grade=(int)$target['kelas'];
+        }
         elseif($bill){$grade=(int)$bill['kelas_snapshot'];$origin=(int)$bill['penempatan_asal_id'];}
-        elseif($year===du_next_year()){
+        elseif($next){
             if(!$source||$source['status']!=='aktif'||(int)$source['kelas']!==(int)$s['KELAS']){$reason='Riwayat kelas tahun berjalan belum sesuai.';}
             elseif((int)$source['kelas']===$last)continue;
             else{$grade=(int)$source['kelas']+1;$origin=(int)$source['id'];}
-        }else{$grade=(int)$s['KELAS'];$reason='Penempatan tahun tujuan belum tersedia.';}
+        }elseif($past)continue;
+        else{$grade=(int)$s['KELAS'];$reason='Penempatan tahun tujuan belum tersedia.';}
         if($grade!==null&&($grade<$first||$grade>$last))continue;
         $out[$nis]=['nis'=>$nis,'student_id'=>(int)$s['id'],'unit_id'=>(int)$s['unit_id'],'grade'=>$grade,'placement'=>$target,'source_placement_id'=>$origin,'reason'=>$reason];
     }return $out;
@@ -62,16 +72,28 @@ function du_bill_relation_valid(mysqli $db,array $bill):bool {
 /** Caller owns transaction and year lock. No academic records or other fee bills are written. */
 function du_publish_advance(mysqli $db,int $yearId,string $year,int $actor):array {
     require_once __DIR__.'/legacy_full_read.php';
+    require_once __DIR__.'/student_out.php';
     if(!du_advance_schema_ready($db))throw new DomainException('Peningkatan skema DU diperlukan sebelum menerbitkan tahun berikutnya.');
-    $out=['created'=>0,'existing'=>0,'unknown'=>0,'covered_psb'=>0,'conflicts'=>0,'linked'=>0];$coverage=du_psb_reconcile($db,$year,$actor);$out['covered_psb']=$coverage['covered_psb'];
+    $coverage=du_psb_reconcile($db,$year,$actor);
+    $out=['created'=>0,'existing'=>0,'unknown'=>0,'covered_psb'=>$coverage['covered_psb'],'conflicts'=>$coverage['conflicts'],'linked'=>0];
     foreach(du_target_roster($db,$year) as $r){
-        require_once __DIR__.'/student_out.php';if(sout_period_blocked($db,$r['nis'],'du',$year))continue;
+        if(sout_period_blocked($db,$r['nis'],'du',$year))continue;
         if($r['reason']){$out['unknown']++;continue;}
         $student=lf_one($db,'SELECT s.is_active,s.KELAS,m.jenis FROM siswa s LEFT JOIN master_kelas m ON m.id=s.master_kelas_id AND m.unit_id=s.unit_id WHERE s.id=? FOR UPDATE',[$r['student_id']]);
         if(!$student||!$student['is_active']||($student['jenis']!==null&&$student['jenis']!=='reguler'))continue;
         $bill=lf_one($db,'SELECT * FROM tagihan_daftar_ulang WHERE no_induk=? AND tahun_ajaran_id=? FOR UPDATE',[$r['nis'],$yearId]);
-        if($bill){$out['existing']++;if($r['placement'])$out['linked']+=du_bind_advance_placement($db,(int)$r['placement']['id']);if((int)$bill['kelas_snapshot']!==$r['grade'])$out['conflicts']++;continue;}
-        if(du_psb_initial_grade($r['unit_id'],$r['grade'])){if(!du_psb_state($db,$r['nis'],$year)['covered_psb'])$out['conflicts']++;continue;}
+        $initial = du_psb_initial_grade($r['unit_id'], $r['grade']);
+        $psb = $initial ? du_psb_state($db, $r['nis'], $year, $r['unit_id']) : null;
+        if ($bill) {
+            $out['existing']++;
+            if ($r['placement']) $out['linked'] += du_bind_advance_placement($db, (int)$r['placement']['id']);
+            if ((int)$bill['kelas_snapshot'] !== $r['grade'] && empty($psb['conflict'])) $out['conflicts']++;
+            continue;
+        }
+        if ($initial) {
+            if (!$psb['covered_psb'] && !$psb['conflict']) $out['conflicts']++;
+            continue;
+        }
         if(lful_is_covered($db,$r['nis'],'daftar_ulang',$year)||hp_one($db,"SELECT d.id FROM legacy_debts d JOIN legacy_debt_masters m ON m.id=d.master_id AND m.unit_id=d.unit_id WHERE d.student_id=? AND m.period=? AND m.component IN ('DU','Daftar Ulang')",[$r['student_id'],$year])){$out['conflicts']++;continue;}
         $m=hp_one($db,'SELECT id,Jumlah FROM Daftar_ulang WHERE tahun_ajaran_id=? AND kelas=? AND Jumlah>0',[$yearId,(string)$r['grade']]);if(!$m){$out['unknown']++;continue;}
         if($r['source_placement_id']){$p=lf_one($db,'SELECT p.*,y.label FROM siswa_tahun_ajaran p JOIN tahun_ajaran y ON y.id=p.tahun_ajaran_id AND y.unit_id=p.unit_id WHERE p.id=? FOR UPDATE',[$r['source_placement_id']]);if(!$p||$p['status']!=='aktif'||$p['no_induk']!==$r['nis']||(int)$p['unit_id']!==$r['unit_id']||du_next_year($p['label'])!==$year||(int)$p['kelas']+1!==$r['grade']||(int)$p['kelas']!==(int)$student['KELAS']){$out['conflicts']++;continue;}}

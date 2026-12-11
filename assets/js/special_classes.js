@@ -38,7 +38,9 @@
     }
     dialog.setAttribute('aria-busy','true');
     try{
-      const response=await fetch(url,{credentials:'same-origin',signal:controller.signal});
+      const fragment=new URL(url);
+      fragment.searchParams.set('special_fragment','members');
+      const response=await fetch(fragment,{credentials:'same-origin',signal:controller.signal});
       if(!response.ok)throw new Error('Members unavailable');
       const documentHtml=new DOMParser().parseFromString(await response.text(),'text/html'),section=documentHtml.querySelector('.sc-member-section');
       if(!section)throw new Error('Members unavailable');

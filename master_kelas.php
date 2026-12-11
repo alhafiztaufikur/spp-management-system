@@ -3,12 +3,29 @@ session_start();
 require_once 'koneksi.php';
 require_once 'includes/auth.php';
 require_once 'includes/kelas.php';
+requireRole(['admin', 'kasir']);
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['special_fragment'] ?? '') === 'members') {
+    require_once __DIR__.'/includes/special_class_members_view.php';
+    $memberId = filter_var($_GET['special_members'] ?? null, FILTER_VALIDATE_INT, ['options'=>['min_range'=>1]]);
+    $memberClass = $memberId ? class_find($koneksi, $memberId) : null;
+    if (!$memberClass || !in_array(class_kind($memberClass), ['custom','alumni','out'], true)) {
+        http_response_code(404);
+        exit('Kelas khusus tidak ditemukan pada unit ini.');
+    }
+    $context = array_filter(array_intersect_key($_GET, array_flip([
+        'special_q','special_kind','special_status','special_page','special_per_page','special_member_page',
+    ])), 'is_string');
+    session_write_close();
+    header('Content-Type: text/html; charset=UTF-8');
+    header('Cache-Control: private, no-store');
+    special_class_members_view($koneksi, $memberClass, $context);
+    exit;
+}
 require_once 'includes/pagination.php';
 require_once __DIR__.'/includes/filter_choices.php';
 require_once __DIR__.'/includes/psb_placement.php';
 require_once __DIR__.'/includes/special_classes_http.php';
 require_once __DIR__.'/includes/promotion_participants_ui.php';
-requireRole(['admin', 'kasir']);
 [$unitMinLevel,$unitMaxLevel]=unit_level_bounds();
 $modeInput=($_SERVER['REQUEST_METHOD']??'GET')==='POST'?($_POST['promotion_mode']??'regular'):($_GET['promotion_mode']??'regular');
 $promotionMode=is_string($modeInput)?$modeInput:'invalid';
@@ -18,14 +35,18 @@ if (empty($_SESSION['csrf_master_kelas'])) $_SESSION['csrf_master_kelas'] = bin2
 
 special_classes_handle($koneksi);
 
-function class_master_redirect(): void {
+class RombelStaleEditException extends DomainException {}
+
+function class_master_redirect(?int $editId = null): void {
     $query=[];
     foreach(['source_year_id','source_level','source_rombel','promotion_q','promotion_mode'] as $key)if(isset($_POST[$key])&&is_scalar($_POST[$key]))$query[$key]=(string)$_POST[$key];
-    header('Location: master_kelas.php'.($query?'?'.filter_build_query($query):''));
+    if ($editId !== null && $editId > 0) $query['edit'] = $editId;
+    header('Location: master_kelas.php'.($query?'?'.filter_build_query($query):'').($editId !== null ? '#class-rombel-form' : ''));
     exit;
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $rombelForm = null;
     try {
         if (!hash_equals($_SESSION['csrf_master_kelas'], (string)($_POST['csrf_token'] ?? ''))) {
             throw new RuntimeException('Permintaan tidak valid atau sesi telah kedaluwarsa.');
@@ -72,9 +93,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $affected = class_enable_all_rombel($koneksi);
             $message = $affected > 0 ? $affected . ' rombel berhasil diaktifkan kembali.' : 'Seluruh rombel sudah aktif.';
         } elseif (in_array($action, ['tambah', 'update'], true)) {
-            $level = (int)($_POST['tingkat'] ?? 0);
-            $code = strtoupper(trim((string)($_POST['kode_rombel'] ?? '')));
-            $code = preg_replace('/\s+/', '', $code);
+            $version = is_string($_POST['rombel_version'] ?? null) ? $_POST['rombel_version'] : '';
+            $rawLevel = is_scalar($_POST['tingkat'] ?? null) ? (string)$_POST['tingkat'] : '';
+            $rawCode = is_string($_POST['kode_rombel'] ?? null) ? $_POST['kode_rombel'] : '';
+            $id = $action === 'update' ? $id : 0;
+            $rombelForm = ['id'=>$id, 'version'=>$version, 'tingkat'=>$rawLevel, 'kode_rombel'=>$rawCode];
+            $level = ctype_digit($rawLevel) ? (int)$rawLevel : 0;
+            $code = preg_replace('/\s+/', '', strtoupper(trim($rawCode)));
+            $koneksi->begin_transaction();
+            promotion_actor_lock($koneksi);
+            if ($action === 'update') {
+                $class = class_find($koneksi, $id, false, true);
+                if (!$class || (int)$class['is_placeholder'] === 1 || class_kind($class) !== 'reguler') {
+                    throw new RuntimeException('Pilih rombel reguler yang dapat diedit pada unit ini.');
+                }
+                if (!hash_equals(class_edit_version($class), $version)) {
+                    throw new RombelStaleEditException('Rombel sudah berubah. Periksa data terbaru sebelum menyimpan.');
+                }
+            }
             if ($level < $unitMinLevel || $level > $unitMaxLevel) throw new RuntimeException('Tingkat kelas harus '.$unitMinLevel.' sampai '.$unitMaxLevel.'. Kelas PSB dibuat otomatis oleh sistem.');
             if (!preg_match('/^[A-Z0-9]{1,10}$/', $code)) throw new RuntimeException('Kode rombel hanya boleh berisi huruf/angka, maksimal 10 karakter.');
 
@@ -89,8 +125,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $stmt->execute(); $stmt->close();
                 $message = 'Rombel ' . $level . $code . ' berhasil ditambahkan.';
             } else {
-                $class = class_find($koneksi, $id);
-                if (!$class || (int)$class['is_placeholder'] === 1 || class_kind($class)!=='reguler') throw new RuntimeException('Rombel PSB dan placeholder dikelola sistem dan tidak dapat diubah.');
                 if ((int)$class['tingkat'] !== $level) {
                     $stmt = $koneksi->prepare('SELECT (SELECT COUNT(*) FROM siswa WHERE master_kelas_id=?) + (SELECT COUNT(*) FROM siswa_tahun_ajaran WHERE master_kelas_id=?) total');
                     $stmt->bind_param('ii',$id,$id);$stmt->execute();$usage=(int)$stmt->get_result()->fetch_assoc()['total'];$stmt->close();
@@ -101,6 +135,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $stmt->execute(); $stmt->close();
                 $message = 'Rombel berhasil diperbarui. Snapshot histori lama tetap dipertahankan.';
             }
+            $koneksi->commit();
         } elseif ($action === 'toggle') {
             $targetStatus = (string)($_POST['target_active'] ?? '');
             if (!in_array($targetStatus, ['0', '1'], true)) {
@@ -132,15 +167,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $_SESSION['flash'] = ['type' => $flashType, 'msg' => $message];
     } catch (Throwable $error) {
         try { $koneksi->rollback(); } catch (Throwable $ignored) {}
-        $_SESSION['flash'] = ['type' => 'error', 'msg' => $error->getMessage()];
+        $message = $rombelForm && $error instanceof mysqli_sql_exception && $error->getCode() === 1062
+            ? 'Kode rombel tersebut sudah tersedia pada tingkat yang dipilih.' : $error->getMessage();
+        $_SESSION['flash'] = ['type' => 'error', 'msg' => $message];
+        if ($rombelForm) {
+            if (!($error instanceof RombelStaleEditException)) $_SESSION['rombel_old'] = $rombelForm;
+            class_master_redirect((int)$rombelForm['id']);
+        }
     }
     class_master_redirect();
 }
 
 $flash = $_SESSION['flash'] ?? null;
 unset($_SESSION['flash']);
+$rombelOld = $_SESSION['rombel_old'] ?? [];
+unset($_SESSION['rombel_old']);
 $promotionBatchResult = $_SESSION['promotion_batch_result'] ?? null;
 unset($_SESSION['promotion_batch_result']);
+$batchDestinations = [];
+if ($promotionBatchResult) {
+    $destinationIds = array_values(array_unique(array_map('intval', array_column($promotionBatchResult['successes'], 'target_placement_id'))));
+    if ($destinationIds) {
+        $placeholders = implode(',', array_fill(0, count($destinationIds), '?'));
+        $destinationRows = lf_rows($koneksi, "SELECT id,tahun_ajaran_id,kelas FROM siswa_tahun_ajaran WHERE id IN ($placeholders)", $destinationIds);
+        $batchDestinations = array_column($destinationRows, null, 'id');
+    }
+}
 $promotionYears=promotion_year_options($koneksi);
 $sourceYearId=(int)($_GET['source_year_id']??0);
 if(!isset($_GET['source_year_id']))foreach($promotionYears as $year)if($year['label']===du_current_academic_year()){$sourceYearId=(int)$year['id'];break;}
@@ -160,8 +212,17 @@ $classEditError='';
 if ($editClass && ((int)$editClass['is_placeholder']===1 || in_array(class_kind($editClass),['psb','out'],true))) { $classEditError='Rombel PSB dan placeholder dikelola sistem. Pilih rombel reguler untuk mengedit.'; $editClass=null; }
 
 $customEdit=$editClass&&class_kind($editClass)==='custom'?$editClass:null;if($customEdit)$editClass=null;
+if ($editClass && class_kind($editClass) !== 'reguler') {
+    $classEditError = 'Pilih rombel reguler yang dapat diedit pada unit ini.';
+    $editClass = null;
+}
+$rombelVersion = $editClass ? class_edit_version($editClass) : '';
+$addRombelHref = $editClass ? 'master_kelas.php#class-rombel-form' : '#class-rombel-form';
+if ($rombelOld && ((int)$rombelOld['id'] !== (int)($editClass['id'] ?? 0) || $rombelOld['version'] !== $rombelVersion)) {
+    $rombelOld = [];
+}
 $promotionStudents=array_values(array_filter($promotionRoster,static fn($r)=>$r['eligible']));
-$studentsMissingSourceYear=$sourceYearId&&!$monitorPsb?class_students_missing_source_year($koneksi,$nextAcademicYear):[];
+$studentsMissingSourceYear = $sourceYearId && !$monitorPsb ? class_count_students_missing_source_year($koneksi, $nextAcademicYear) : 0;
 $promotionTargets = $currentPromotionLevel >= $unitMinLevel && $currentPromotionLevel < $unitMaxLevel
     ? class_target_rombel_options($koneksi, $currentPromotionLevel + 1)
     : [];
@@ -186,8 +247,10 @@ $promotionTargetByCode = [];
 foreach ($promotionTargets as $target) {
     $promotionTargetByCode[strtoupper((string)$target['kode_rombel'])] = (int)$target['id'];
 }
+$psbActive = "s.KELAS IN ('0','PSB') AND s.is_active=1 AND s.legacy_pending=0";
 $classes = $koneksi->query("SELECT mk.*,
-    (SELECT COUNT(*) FROM siswa s WHERE s.master_kelas_id = mk.id AND s.is_active=1) AS siswa_count,
+    CASE WHEN mk.jenis='psb' THEN (SELECT COUNT(*) FROM siswa s WHERE s.unit_id=mk.unit_id AND $psbActive)
+         ELSE (SELECT COUNT(*) FROM siswa s WHERE s.master_kelas_id=mk.id AND s.is_active=1) END AS siswa_count,
     (SELECT COUNT(*) FROM siswa_tahun_ajaran sta WHERE sta.master_kelas_id = mk.id) AS history_count
     FROM master_kelas mk WHERE mk.jenis NOT IN ('custom','out') AND NOT(mk.tingkat=0 AND UPPER(mk.kode_rombel) REGEXP '^ALUMNI20[0-9]{2}$') ORDER BY CASE WHEN mk.jenis='out' THEN 0 WHEN mk.jenis='psb' THEN 1 WHEN mk.jenis='custom' THEN 3 ELSE 2 END, mk.tingkat, mk.is_placeholder, mk.kode_rombel")->fetch_all(MYSQLI_ASSOC);
 $classSearch = trim((string)($_GET['q_kelas'] ?? ''));
@@ -229,7 +292,7 @@ foreach ($classGroups as $grade=>$group) if ($group['rows']) { $firstVisibleGrou
 $classQuickUrl = static function (?array $levels=null, ?array $statuses=null) use ($classSearch,$classLevels,$classStatuses): string {
     return 'master_kelas.php?'.filter_build_query(['q_kelas'=>$classSearch,'tingkat_kelas'=>$levels??$classLevels,'status_kelas'=>$statuses??$classStatuses]).'#kelola-rombel';
 };
-$psbStudents = $monitorPsb ? $koneksi->query("SELECT s.id,s.unit_id,s.NO_INDUK,s.NO_induk_diknas,s.NAMA FROM siswa s WHERE s.KELAS IN ('0','PSB') AND s.is_active=1 AND s.legacy_pending=0 ORDER BY s.unit_id,s.NAMA,s.NO_INDUK")->fetch_all(MYSQLI_ASSOC) : [];
+$psbStudents = $monitorPsb ? $koneksi->query("SELECT s.id,s.unit_id,s.NO_INDUK,s.NO_induk_diknas,s.NAMA FROM siswa s WHERE $psbActive ORDER BY s.unit_id,s.NAMA,s.NO_INDUK")->fetch_all(MYSQLI_ASSOC) : [];
 $promotionLookup=trim((string)($_GET['promotion_lookup']??''));$promotionMatches=[];
 if($promotionLookup!==''){
     $like='%'.$promotionLookup.'%';$q=$koneksi->prepare("SELECT s.NAMA,s.NO_INDUK,p.kelas,p.kelas_rombel_snapshot,p.status,p.tahun_ajaran_id,y.label FROM siswa s JOIN siswa_tahun_ajaran p ON p.no_induk=s.NO_INDUK AND p.unit_id=s.unit_id JOIN tahun_ajaran y ON y.id=p.tahun_ajaran_id AND y.unit_id=p.unit_id WHERE (s.NAMA LIKE ? OR s.NO_INDUK LIKE ? OR s.NO_induk_diknas LIKE ?) AND p.status<>'dibatalkan' ORDER BY s.NAMA,y.label DESC LIMIT 100");$q->bind_param('sss',$like,$like,$like);$q->execute();$promotionMatches=$q->get_result()->fetch_all(MYSQLI_ASSOC);$q->close();
@@ -282,7 +345,7 @@ require_once __DIR__.'/includes/master_workspace_ui.php';
       <div class="class-stat"><div><span>Siswa Aktif</span><strong><?= number_format(array_sum(array_map(fn($row)=>in_array(class_kind($row),['reguler','psb'],true)?(int)$row['siswa_count']:0, $classes))) ?></strong><small>Total siswa aktif dalam rombel.</small></div></div>
       <div class="class-stat"><div><span>Histori</span><strong><?= number_format(array_sum(array_map(fn($row)=>(int)$row['history_count'], $classes))) ?></strong><small>Seluruh catatan penempatan siswa.</small></div></div>
       <div class="class-stat"><div><span>Rombel Aktif / Nonaktif</span><strong><span><?= number_format(count(array_filter($classes, static fn($row)=>(int)$row['is_active']===1))) ?></span><span class="class-stat-divider"> / </span><span><?= number_format(count(array_filter($classes, static fn($row)=>(int)$row['is_active']===0))) ?></span></strong><small>Termasuk placeholder yang dikelola sistem.</small></div></div>
-      <?php if (!unit_all_readonly()): ?><div class="class-create-actions"><a class="class-add-shortcut" href="#class-rombel-form" data-open-class-form><div><strong>Tambah Rombel</strong><small>Buat rombel baru untuk kelas pada unit ini.</small></div><span aria-hidden="true">&#8594;</span></a><a class="btn btn-primary" href="master_kelas.php?special_new=1#special-classes"> Tambah Kelas Khusus</a></div><?php endif; ?>
+      <?php if (!unit_all_readonly()): ?><div class="class-create-actions"><a class="class-add-shortcut" href="<?= $addRombelHref ?>"<?= $editClass ? '' : ' data-open-class-form' ?>><div><strong>Tambah Rombel</strong><small>Buat rombel baru untuk kelas pada unit ini.</small></div><span aria-hidden="true">&#8594;</span></a><a class="btn btn-primary" href="master_kelas.php?special_new=1#special-classes"> Tambah Kelas Khusus</a></div><?php endif; ?>
     </section>
 
     <section id="kelola-rombel" data-class-panel="manage" aria-label="Kelola rombel">
@@ -292,8 +355,9 @@ require_once __DIR__.'/includes/master_workspace_ui.php';
       <form method="post" class="report-filter-grid">
         <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION['csrf_master_kelas']) ?>">
         <input type="hidden" name="aksi" value="<?= $editClass ? 'update' : 'tambah' ?>"><input type="hidden" name="id" value="<?= (int)($editClass['id'] ?? 0) ?>">
-        <div class="field-row"><label class="field-label">Tingkat</label><select class="field-input field-select" name="tingkat" required><?php for($i=$unitMinLevel;$i<=$unitMaxLevel;$i++): ?><option value="<?= $i ?>" <?= (int)($editClass['tingkat'] ?? $unitMinLevel)===$i?'selected':'' ?>>Kelas <?= $i ?></option><?php endfor; ?></select></div>
-        <div class="field-row"><label class="field-label">Kode Rombel</label><input class="field-input" name="kode_rombel" maxlength="10" required placeholder="Contoh: A" value="<?= htmlspecialchars((string)($editClass['kode_rombel'] ?? '')) ?>" <?= $editClass && (int)$editClass['is_placeholder']===1?'disabled':'' ?>></div>
+        <?php if ($editClass): ?><input type="hidden" name="rombel_version" value="<?= $rombelVersion ?>"><?php endif; ?>
+        <div class="field-row"><label class="field-label" for="rombel-form-level">Tingkat</label><select class="field-input field-select" id="rombel-form-level" name="tingkat" required><?php for($i=$unitMinLevel;$i<=$unitMaxLevel;$i++): ?><option value="<?= $i ?>" <?= (int)($rombelOld['tingkat'] ?? $editClass['tingkat'] ?? $unitMinLevel)===$i?'selected':'' ?>>Kelas <?= $i ?></option><?php endfor; ?></select></div>
+        <div class="field-row"><label class="field-label" for="rombel-form-code">Kode Rombel</label><input class="field-input" id="rombel-form-code" name="kode_rombel" maxlength="10" required placeholder="Contoh: A" value="<?= htmlspecialchars((string)($rombelOld['kode_rombel'] ?? $editClass['kode_rombel'] ?? '')) ?>"></div>
         <div class="report-filter-actions"><button class="btn btn-primary" type="submit" <?= $editClass && (int)$editClass['is_placeholder']===1?'disabled':'' ?>><?= $editClass?'Simpan Perubahan':'Tambah Rombel' ?></button><?php if($editClass): ?><a class="btn btn-ghost" href="master_kelas.php">Batal</a><?php endif; ?></div>
       </form>
     </div></details>
@@ -308,7 +372,7 @@ require_once __DIR__.'/includes/master_workspace_ui.php';
         </span>
         <?php if (!unit_all_readonly()): ?>
           <div class="class-list-actions">
-            <a class="btn btn-primary" href="#class-rombel-form" data-open-class-form><?= master_workspace_icon('plus') ?>Tambah Rombel</a>
+            <a class="btn btn-primary" href="<?= $addRombelHref ?>"<?= $editClass ? '' : ' data-open-class-form' ?>><?= master_workspace_icon('plus') ?>Tambah Rombel</a>
             <a class="btn btn-ghost" href="master_kelas.php?special_new=1#special-classes">Tambah Kelas Khusus</a>
           </div>
         <?php endif; ?>
@@ -398,7 +462,7 @@ require_once __DIR__.'/includes/master_workspace_ui.php';
     <div class="class-participants-panel">
       <?php if ($promotionBatchResult): ?>
       <div class="promotion-batch-result <?= count($promotionBatchResult['failures']) > 0 ? 'has-failures' : '' ?>">
-        <?php foreach($promotionBatchResult['successes'] as $success): if(empty($success['target_placement_id']))continue;$destId=(int)$success['target_placement_id'];$dest=$koneksi->query("SELECT p.tahun_ajaran_id,p.kelas FROM siswa_tahun_ajaran p WHERE p.id=$destId")->fetch_assoc();if(!$dest)continue; ?><p><?= htmlspecialchars($success['student'].' ? '.$success['target'].' ? '.$success['target_year']) ?> <a class="btn btn-ghost" href="master_kelas.php?source_year_id=<?= (int)$dest['tahun_ajaran_id'] ?>&amp;source_level=<?= (int)$dest['kelas'] ?>&amp;show_participants=1#naik-kelas">Lihat Peserta Tujuan</a></p><?php endforeach; ?>
+        <?php foreach($promotionBatchResult['successes'] as $success): $dest = $batchDestinations[(int)($success['target_placement_id'] ?? 0)] ?? null; if (!$dest) continue; ?><p><?= htmlspecialchars($success['student'].' ? '.$success['target'].' ? '.$success['target_year']) ?> <a class="btn btn-ghost" href="master_kelas.php?source_year_id=<?= (int)$dest['tahun_ajaran_id'] ?>&amp;source_level=<?= (int)$dest['kelas'] ?>&amp;show_participants=1#naik-kelas">Lihat Peserta Tujuan</a></p><?php endforeach; ?>
         <div><strong><?= number_format(count($promotionBatchResult['successes'])) ?> berhasil</strong><span>dari <?= number_format((int)$promotionBatchResult['attempted']) ?> siswa yang dipilih.</span></div>
         <?php if ($promotionBatchResult['failures']): ?>
         <details><summary>Lihat <?= number_format(count($promotionBatchResult['failures'])) ?> siswa yang belum berhasil</summary><ul><?php foreach ($promotionBatchResult['failures'] as $failure): ?><li><strong><?= htmlspecialchars($failure['student']) ?></strong><span><?= htmlspecialchars($failure['reason']) ?></span></li><?php endforeach; ?></ul></details>
@@ -407,7 +471,7 @@ require_once __DIR__.'/includes/master_workspace_ui.php';
       <?php endif; ?>
       <div class="master-promotion-actions">
         <?php if ($studentsMissingSourceYear): ?>
-        <div class="alert alert-warning" style="margin-bottom:1rem"><?= number_format(count($studentsMissingSourceYear)) ?> siswa aktif belum memiliki riwayat kelas TA <?= htmlspecialchars($sourceYear) ?>. Periksa Data Siswa atau hasil migrasi sebelum menerbitkan tahun berikutnya.</div>
+        <div class="alert alert-warning" style="margin-bottom:1rem"><?= number_format($studentsMissingSourceYear) ?> siswa aktif belum memiliki riwayat kelas TA <?= htmlspecialchars($sourceYear) ?>. Periksa Data Siswa atau hasil migrasi sebelum menerbitkan tahun berikutnya.</div>
         <?php endif; ?>
         <?php if ($monitorPsb && !unit_all_readonly()): ?>
         <section class="main-card class-psb-monitor">
@@ -423,7 +487,7 @@ require_once __DIR__.'/includes/master_workspace_ui.php';
               <article class="class-psb-row" data-psb-id="<?= (int)$student['id'] ?>" data-psb-unit="<?= (int)$student['unit_id'] ?>" data-psb-search="<?= htmlspecialchars(mb_strtolower($student['NAMA'].' '.$student['NO_INDUK'].' '.$student['NO_induk_diknas'],'UTF-8')) ?>">
                 <input type="checkbox" id="psb-check-<?= (int)$student['id'] ?>" name="selected_students[]" value="<?= htmlspecialchars($student['NO_INDUK']) ?>" aria-label="Pilih <?= htmlspecialchars($student['NAMA']) ?>">
                 <span class="class-psb-number"><?= $index+1 ?></span><div><label for="psb-check-<?= (int)$student['id'] ?>"><strong><?= htmlspecialchars($student['NAMA']) ?></strong></label><small>NIS <?= htmlspecialchars($student['NO_INDUK']) ?> &middot; NIS Diknas <?= htmlspecialchars($student['NO_induk_diknas'] ?: 'Tidak tercatat') ?></small></div>
-                <div class="class-psb-target-field"><label class="field-label" for="psb-target-<?= (int)$student['id'] ?>">Rombel Kelas <?= $unitMinLevel ?></label><select class="field-input field-select" id="psb-target-<?= (int)$student['id'] ?>" name="target_master_kelas_id[<?= htmlspecialchars($student['NO_INDUK']) ?>]" data-psb-target><option value="">Pilih rombel</option><?php foreach ($psbTargets as $target): ?><option value="<?= (int)$target['id'] ?>"><?= htmlspecialchars($target['label']) ?></option><?php endforeach; ?></select></div>
+                <div class="class-psb-target-field"><label class="field-label" for="psb-target-<?= (int)$student['id'] ?>">Rombel Kelas <?= $unitMinLevel ?></label><select class="field-input field-select" id="psb-target-<?= (int)$student['id'] ?>" name="target_master_kelas_id[<?= htmlspecialchars($student['NO_INDUK']) ?>]" data-psb-target data-defer-dropdown><option value="">Pilih rombel</option><?php foreach ($psbTargets as $target): ?><option value="<?= (int)$target['id'] ?>"><?= htmlspecialchars($target['label']) ?></option><?php endforeach; ?></select></div>
               </article>
               <?php endforeach; ?>
               <div class="empty-state" id="psb-monitor-empty" <?= $psbStudents?'hidden':'' ?>><p>Tidak ada siswa PSB yang cocok</p><span>Daftar mengikuti siswa PSB aktif pada unit ini.</span></div>
@@ -482,7 +546,7 @@ require_once __DIR__.'/includes/master_workspace_ui.php';
               $studentNis = (string)$student['NO_INDUK'];
               $studentDiknas = trim((string)($student['NO_induk_diknas'] ?? ''));
               $defaultTargetId = !$customPromotion && $currentPromotionLevel < $unitMaxLevel ? ($promotionTargetByCode[strtoupper((string)($student['promotion_kode_rombel'] ?? ''))] ?? 0) : 0;
-              $searchText = strtolower(trim($student['NAMA'] . ' ' . $studentNis . ' ' . $studentDiknas . ' ' . $student['kelas_label'] . ' ' . $student['kelas_aktif_label']));
+              $searchText = trim($student['NAMA'].' '.$studentNis.' '.$studentDiknas.' '.$student['kelas_label'].' '.$student['kelas_aktif_label']);
             ?>
             <input type="hidden" name="source_placement_id[<?= htmlspecialchars($studentNis) ?>]" value="<?= (int)$student['source_placement_id'] ?>">
             <article class="promotion-student-row" data-promotion-student data-source-rombel="<?= htmlspecialchars($student['source_key']) ?>" data-search="<?= htmlspecialchars($searchText) ?>">
@@ -491,7 +555,7 @@ require_once __DIR__.'/includes/master_workspace_ui.php';
               <label class="promotion-student-identity" for="promotion-student-<?= (int)$index ?>"><span class="class-student-avatar" aria-hidden="true"><?php $initials='';foreach(array_slice(preg_split('/\s+/u',trim((string)$student['NAMA'])),0,2) as $word)$initials.=mb_substr($word,0,1,'UTF-8');echo htmlspecialchars(mb_strtoupper($initials,'UTF-8')); ?></span><span><strong><?= htmlspecialchars($student['NAMA']) ?></strong><small>NIS <?= htmlspecialchars($studentNis) ?><?= $studentDiknas !== '' ? ' · NIS Diknas ' . htmlspecialchars($studentDiknas) : '' ?><?= $student['kelas_aktif_label'] !== '' && $student['kelas_aktif_label'] !== $student['kelas_label'] ? ' · Rombel aktif ' . htmlspecialchars($student['kelas_aktif_label']) : '' ?></small></span></label>
               <span class="kelas-badge"><?= htmlspecialchars($student['kelas_label']) ?></span>
               <?php if($customPromotion || $currentPromotionLevel < $unitMaxLevel): ?>
-              <div class="promotion-target-field"><label for="promotion-target-<?= (int)$index ?>">Rombel Tujuan</label><select class="field-input field-select" id="promotion-target-<?= (int)$index ?>" name="target_master_kelas_id[<?= htmlspecialchars($studentNis) ?>]" disabled><option value="">Pilih rombel</option><?php foreach($promotionTargets as $target): ?><option value="<?= (int)$target['id'] ?>" <?= $defaultTargetId === (int)$target['id'] ? 'selected' : '' ?>><?= htmlspecialchars($target['label']) ?></option><?php endforeach; ?></select></div>
+              <div class="promotion-target-field"><label for="promotion-target-<?= (int)$index ?>">Rombel Tujuan</label><select class="field-input field-select" id="promotion-target-<?= (int)$index ?>" name="target_master_kelas_id[<?= htmlspecialchars($studentNis) ?>]" data-defer-dropdown><option value="">Pilih rombel</option><?php foreach($promotionTargets as $target): ?><option value="<?= (int)$target['id'] ?>" <?= $defaultTargetId === (int)$target['id'] ? 'selected' : '' ?>><?= htmlspecialchars($target['label']) ?></option><?php endforeach; ?></select></div>
               <?php endif; ?>
             </article>
             <?php endforeach; ?>

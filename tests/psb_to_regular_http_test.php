@@ -8,6 +8,7 @@ if (PHP_SAPI !== 'cli' || getenv('SPP_TEST_ALLOW_MUTATION') !== '1'
 
 require_once __DIR__ . '/../koneksi.php';
 require_once __DIR__ . '/../includes/reports.php';
+require_once __DIR__ . '/http_form_scope.php';
 $unitId = (int)(getenv('SPP_TEST_UNIT_ID') ?: 1);
 if (!in_array($unitId, [1, 2, 3], true)) throw new RuntimeException('SPP_TEST_UNIT_ID must be 1, 2, or 3.');
 [$firstLevel, $lastLevel] = unit_level_bounds($unitId);
@@ -228,6 +229,7 @@ try {
     $studentPost['aksi'] = 'update';
     $studentPost['id'] = (int)$student['id'];
     $studentPost['csrf_token'] = psb_cycle_token($studentEdit['body'], 'form-master-siswa');
+    $studentPost['student_version'] = spp_test_student_edit_version($studentEdit['body']);
     $studentPost['master_kelas_id'] = $gradeOneClass;
     $studentPost['komite_mulai_bulan'] = '07';
     $transition = psb_cycle_request($base, '/siswa/daftar.php', $studentPost, $cookies, '2027/2028');

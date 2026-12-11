@@ -114,6 +114,7 @@ try {
 
     $save = promoted_tariff_request($baseUrl . '/siswa/daftar.php', [
         'aksi' => 'update', 'id' => $studentId, 'csrf_token' => $match[1],
+        'student_version' => spp_test_student_edit_version($page['body']),
         'no_induk' => $nis, 'nama' => $name, 'master_kelas_id' => $classes[6],
         'advanced_enabled' => '1', 'potongan_spp_nominal' => 30000,
         'psb' => 0, 'pomg' => 30000, 'daftar_ulang' => 0,

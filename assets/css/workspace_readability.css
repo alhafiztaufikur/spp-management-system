@@ -5,9 +5,11 @@ body[data-readable-workspace] {
   --read-input:var(--read-body);
 }
 /* Compact, readable typography for student/payment and billing workspaces. */
-body:is([data-readable-workspace="payment-history"],[data-readable-workspace="registration-history"],[data-readable-workspace="students"],[data-readable-workspace="master-registration"],[data-readable-workspace="master-fees"],[data-readable-workspace="master-spp"],[data-readable-workspace="master-classes"]) {
+body:is([data-readable-workspace="payment-history"],[data-readable-workspace="registration-history"],.unified-registration,[data-readable-workspace="students"],[data-readable-workspace="master-registration"],[data-readable-workspace="master-fees"],[data-readable-workspace="master-spp"],[data-readable-workspace="master-classes"]) {
   --read-body:.9375rem;--read-table:.875rem;--read-label:.8125rem;--read-note:.75rem;
   --read-panel:1.125rem;--read-number:1.375rem;
+  --read-input:var(--read-body);
+  --read-history-title:clamp(1.625rem,2vw,1.75rem);
 }
 html body[data-readable-workspace] :is(.main-content,.modal-overlay,.payment-activity-dialog,.parent-copy-dialog,.toast) {
   font-size:var(--read-body);line-height:1.5;
@@ -292,7 +294,7 @@ html body[data-readable-workspace="finance"] :is(.payment-activity-event-heading
 
 /* Payment histories: initial HTML, fetched details and top-layer dialogs share this scope. */
 html body:is([data-readable-workspace="payment-history"],[data-readable-workspace="registration-history"]) .main-content {font-size:var(--read-body);line-height:1.5;}
-html body:is([data-readable-workspace="payment-history"],[data-readable-workspace="registration-history"]) .ph-hero h1 {font-size:clamp(1.625rem,2vw,1.75rem);line-height:1.3;}
+html body:is([data-readable-workspace="payment-history"],[data-readable-workspace="registration-history"]) .ph-hero h1 {font-size:var(--read-history-title);line-height:1.3;}
 html body:is([data-readable-workspace="payment-history"],[data-readable-workspace="registration-history"]) .ph-hero p {font-size:var(--read-body);}
 html body:is([data-readable-workspace="payment-history"],[data-readable-workspace="registration-history"]) .ph-tabs a {font-size:var(--read-label);line-height:1.5;min-height:2.75rem;box-sizing:border-box;white-space:normal;display:flex;align-items:center;justify-content:center;}
 html body:is([data-readable-workspace="payment-history"],[data-readable-workspace="registration-history"]) .layout .ph-filter-form {grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem;}

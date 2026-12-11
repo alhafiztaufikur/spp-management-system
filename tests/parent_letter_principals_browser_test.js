@@ -6,7 +6,8 @@ const {chromium}=require(process.env.SPP_PLAYWRIGHT_CORE||'playwright-core');
 const password=fs.readFileSync(process.env.SPP_TEST_ADMIN_PASSWORD_FILE,'utf8').trim();
 (async()=>{
   const browser=await chromium.launch({channel:'chrome',headless:true});const context=await browser.newContext({viewport:{width:1440,height:1000}}),page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
-  async function switchUnit(unit){await page.goto(base+'/dashboard.php');await Promise.all([page.waitForNavigation(),page.locator('#sidebar-unit-select').selectOption(String(unit))]);await page.goto(base+'/laporan/surat_orang_tua.php');}
+  const listUrl=base+'/laporan/surat_orang_tua.php?rekap=1';
+  async function switchUnit(unit){await page.goto(base+'/dashboard.php');if(await page.locator('#sidebar-unit-select').inputValue()!==String(unit))await Promise.all([page.waitForNavigation(),page.locator('#sidebar-unit-select').selectOption(String(unit))]);await page.goto(listUrl);}
   async function data(){return page.locator('#letter-principal-data').evaluate(n=>JSON.parse(n.textContent));}
   async function saved(){await page.waitForFunction(()=>document.getElementById('letter-principal-panel').getAttribute('aria-busy')!=='true');}
   async function responseClick(selector){const response=page.waitForResponse(r=>r.url().endsWith('/surat_orang_tua_kepala.php')&&r.request().method()==='POST');await page.locator(selector).click();const result=await response;await saved();return result;}
@@ -50,7 +51,7 @@ const password=fs.readFileSync(process.env.SPP_TEST_ADMIN_PASSWORD_FILE,'utf8').
       await page.locator('#letter-finance-add').click();await page.locator('#letter-finance-name').fill('Super Admin Surat Uji '+unit);await financeResponse();
       assert.equal(await page.locator('#letter-finance-select option:checked').textContent(),'Super Admin Surat Uji '+unit);
       await pdfFor(base+'/laporan/'+first,`browser-u${unit}-finance.pdf`);
-      await page.goto(base+'/laporan/surat_orang_tua.php');
+      await page.goto(listUrl);
       await page.locator('#letter-finance-edit').click();await page.locator('#letter-finance-name').fill('Super Admin Surat Edit '+unit);await financeResponse();
       await page.locator('#letter-finance-delete').click();await page.locator('#letter-finance-replacement').selectOption(financeOriginal);await financeResponse();
       assert.equal(await page.locator('#letter-finance-select option:checked').textContent(),'Ervina Safitri, A.Md.');
@@ -58,15 +59,28 @@ const password=fs.readFileSync(process.env.SPP_TEST_ADMIN_PASSWORD_FILE,'utf8').
       await page.locator('#letter-principal-add').click();await page.locator('#letter-principal-name').fill('Kepala Sekolah Uji '+unit);assert.equal((await responseClick('#letter-principal-save')).status(),200);assert.equal(await page.locator('#print-selected').textContent(),'Cetak Dipilih (1)');
       let cfg=await data();let api=await (await page.request.get(base+'/laporan/surat_orang_tua_kepala.php')).json();let current=api.states[0];const added=current.selected_id,original=cfg.states[0].selected_id;
       const token=await pdfFor(base+'/laporan/'+first,`browser-u${unit}-new.pdf`);
-      await page.goto(base+'/laporan/surat_orang_tua.php');await page.locator('#letter-principal-edit').click();await page.locator('#letter-principal-name').fill('Kepala Sekolah Diperbarui '+unit);assert.equal((await responseClick('#letter-principal-save')).status(),200);
+      await page.goto(listUrl);await page.locator('#letter-principal-edit').click();await page.locator('#letter-principal-name').fill('Kepala Sekolah Diperbarui '+unit);assert.equal((await responseClick('#letter-principal-save')).status(),200);
       const oldPdf=await page.request.get(base+'/laporan/surat_orang_tua_pdf.php?draft='+token);assert.equal(oldPdf.status(),200);if(output)fs.writeFileSync(path.join(output,`browser-u${unit}-old-draft.pdf`),await oldPdf.body());
       await page.reload();assert.equal(await page.locator('#letter-principal-select option:checked').textContent(),'Kepala Sekolah Diperbarui '+unit);
       await page.locator('#letter-principal-add').click();await page.locator('#letter-principal-name').fill('  '+principal.toLowerCase()+'  ');assert.equal((await responseClick('#letter-principal-save')).status(),422);assert.equal(await page.locator('#letter-principal-dialog').evaluate(n=>n.open),true);await page.keyboard.press('Escape');
       // Hold a selection request and confirm print actions cannot open a draft while it is pending.
       let release,markStarted;const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>markStarted=resolve);
+      await page.locator('.letter-select').first().check();
       await page.route('**/surat_orang_tua_kepala.php',async route=>{if(route.request().method()==='POST'){markStarted();await gate;}await route.continue();});
-      try{await page.locator('#letter-principal-select').selectOption(String(original));await started;await page.waitForFunction(()=>document.getElementById('letter-principal-panel').getAttribute('aria-busy')==='true');const pageCount=context.pages().length;await page.locator('.letter-action-cell a').first().click({force:true});assert.equal(context.pages().length,pageCount);}finally{release();}
+      try{
+        await page.locator('#letter-principal-select').selectOption(String(original));await started;
+        await page.waitForFunction(()=>document.getElementById('letter-principal-panel').getAttribute('aria-busy')==='true');
+        const next=page.locator('#page-next');
+        if(await next.isEnabled())await next.click();
+        const link=page.locator('.letter-action-cell a').first();
+        assert.equal(await link.getAttribute('href'),null);
+        assert.equal(await page.locator('#print-selected').isDisabled(),true);
+        const pageCount=context.pages().length;await link.click({force:true});assert.equal(context.pages().length,pageCount);
+      }finally{release();}
       await saved();await page.unroute('**/surat_orang_tua_kepala.php');
+      assert.ok(await page.locator('.letter-action-cell a').first().getAttribute('href'));
+      if(await page.locator('#page-prev').isEnabled())await page.locator('#page-prev').click();
+      await page.locator('.letter-select').first().uncheck();
       await page.locator('#letter-principal-select').selectOption(String(added));await saved();
       await page.locator('#letter-principal-delete').click();await page.locator('#letter-principal-replacement').selectOption(String(original));assert.equal((await responseClick('#letter-principal-save')).status(),200);assert.equal(await page.locator('#letter-principal-select option').count(),initial.names.length);
       cfg=await data();api=await (await page.request.get(base+'/laporan/surat_orang_tua_kepala.php')).json();current=api.states[0];
@@ -86,6 +100,14 @@ const password=fs.readFileSync(process.env.SPP_TEST_ADMIN_PASSWORD_FILE,'utf8').
     }
     if(process.env.SPP_TEST_VISUAL_ONLY==='1'){assert.deepEqual(errors,[]);console.log('PASS: desktop matrix and measured text contrast for SD/SMP/SMA in both themes.');return;}
     await switchUnit(0);assert.equal(await page.locator('.letter-principal-summary>div').count(),6);assert.equal(await page.locator('#letter-principal-select').count(),0);let cfg=await data();assert.equal((await page.request.post(base+'/laporan/surat_orang_tua_kepala.php',{headers:{'X-CSRF-Token':cfg.csrf},data:{unit_id:1,version:1,action:'add',name:'Forbidden'}})).status(),409);
+    const combinedRow=page.locator('.letter-select').first();
+    const combinedKey=await combinedRow.inputValue();
+    await combinedRow.check();
+    const [selectedDraft]=await Promise.all([context.waitForEvent('page'),page.locator('#print-selected').click()]);
+    await selectedDraft.locator('.parent-recipient').first().waitFor();
+    assert.equal(await selectedDraft.locator('.parent-recipient').count(),1);
+    assert.equal(await selectedDraft.locator('.parent-recipient').getAttribute('data-key'),combinedKey);
+    await selectedDraft.close();
     const token=await pdfFor(base+'/laporan/surat_orang_tua_susun.php?mode=selected&students='+encodeURIComponent(keys.join(',')),'browser-mixed.pdf');
     await page.locator('.parent-recipient').first().click();
     await page.locator('#parent-message').fill('Pengingat manual pendaftaran dan pembayaran.');

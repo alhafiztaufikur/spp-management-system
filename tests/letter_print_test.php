@@ -33,6 +33,16 @@ foreach(['SPP 2 bulan (Okt, Nov) 2026','SPP 1 bulan (Des) 2025','250.000,25','30
 $manyParagraphs=implode('',array_fill(0,32,'<p>Pesan pengingat dengan beberapa baris.</p>'));
 $cases['parent-reminder-long']=report_parent_letters_html([$long,$notice],'2026-11-21',
     [unit_student_key($student)=>['format'=>'rich_text','html'=>$manyParagraphs]],$signed,3);
+$table=report_parent_letter_debt_table($notice,4);
+$cases['parent-reminder-edited']=report_parent_letters_html([$notice],'2026-11-21',$manual,$standardSigners,4,[
+    unit_student_key($notice)=>[
+        'opening'=>['format'=>'rich_text','html'=>'<p><strong>Salam pembuka khusus.</strong></p>'],
+        'closing'=>['format'=>'rich_text','html'=>'<p><em>Salam penutup khusus.</em></p>'],
+    ],
+]);
+$edited=$cases['parent-reminder-edited'];
+if(!str_contains($cases['parent-reminder'],$table)||!str_contains($edited,'<strong>Salam pembuka khusus.</strong></p></div>'.$table.'<div class="parent-custom-message"><p><em>Salam penutup khusus.</em>')
+    ||str_contains($edited,'Pesan manual tetap tercetak.')||str_contains($edited,'paling lambat tanggal 10'))throw new RuntimeException('Editable text or shared debt table differs from the draft.');
 foreach([10,35] as $count){$rows=[];for($i=0;$i<$count;$i++)$rows[]=['kelas'=>'Rombel Contoh '.($i+1),'jumlah_siswa'=>5,'total_tunggakan'=>1234567];$cases['principal-'.$count]=report_principal_letter_html($rows,'2026-10-16');}
 foreach($cases as $name=>$html){
     $options=new \Dompdf\Options();$options->setDefaultMediaType('print');$pdf=new \Dompdf\Dompdf($options);

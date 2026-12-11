@@ -8,6 +8,7 @@ if (PHP_SAPI !== 'cli' || getenv('SPP_TEST_ALLOW_MUTATION') !== '1'
 }
 require_once __DIR__ . '/../koneksi.php';
 require_once __DIR__ . '/../includes/reports.php';
+require_once __DIR__ . '/http_form_scope.php';
 
 $unitId = (int)(getenv('SPP_TEST_UNIT_ID') ?: 1);
 if (!in_array($unitId, [1, 2, 3], true)) throw new RuntimeException('SPP_TEST_UNIT_ID must be 1, 2, or 3.');
@@ -96,6 +97,10 @@ try{
  lifecycle_request($base.'/siswa/daftar.php',$post,$cookies,$year);
  $row=$koneksi->query("SELECT * FROM siswa WHERE NO_INDUK='$nis'")->fetch_assoc();lifecycle_assert($row&&$row['NO_induk_diknas']===null&&(float)$row['potongan_spp_nominal']===25000.0&&(float)$row['SPP_PERBULAN']===225000.0,'Nominal registration/optional Diknas');
  $id=(int)$row['id'];$update=$post;unset($update['no_induk_diknas']);$update['aksi']='update';$update['id']=$id;
+ $editVersion=static function()use($base,$id,&$cookies,$year):string {
+  return spp_test_student_edit_version(lifecycle_request($base.'/siswa/daftar.php?edit='.$id,null,$cookies,$year)['body']);
+ };
+ $update['student_version']=$editVersion();
  foreach([['potongan_spp_nominal'=>'300.000'],['no_induk_diknas'=>'123'],['pangkal'=>0],['potongan_spp_persen'=>10]] as $invalid){
   lifecycle_request($base.'/siswa/daftar.php',array_replace($update,$invalid),$cookies,$year);
   $r=$koneksi->query("SELECT SPP_PERBULAN,potongan_spp_nominal,NO_induk_diknas FROM siswa WHERE id=$id")->fetch_assoc();lifecycle_assert((float)$r['potongan_spp_nominal']===25000.0&&$r['NO_induk_diknas']===null,'Invalid/stale input wrote data');
@@ -104,12 +109,12 @@ try{
  lifecycle_request($base.'/siswa/daftar.php',array_replace($update,['no_induk_diknas'=>$diknas]),$cookies,$year);
  lifecycle_assert($koneksi->query("SELECT NO_induk_diknas FROM siswa WHERE id=$id")->fetch_row()[0]===$diknas,'Leading-zero Diknas');
  $partialBefore=$koneksi->query("SELECT potongan_spp_nominal,PSB,POMG,DAFTAR_ULANG,potong_du,NO_induk_diknas FROM siswa WHERE id=$id")->fetch_assoc();
- lifecycle_request($base.'/siswa/daftar.php',['aksi'=>'update','id'=>$id,'csrf_token'=>$token,'no_induk'=>$nis,'nama'=>$post['nama'],'master_kelas_id'=>$post['master_kelas_id'],'komite_mulai_bulan'=>'07','advanced_enabled'=>'0'],$cookies,$year);
+ lifecycle_request($base.'/siswa/daftar.php',['aksi'=>'update','id'=>$id,'csrf_token'=>$token,'student_version'=>$editVersion(),'no_induk'=>$nis,'nama'=>$post['nama'],'master_kelas_id'=>$post['master_kelas_id'],'komite_mulai_bulan'=>'07','advanced_enabled'=>'0'],$cookies,$year);
  lifecycle_assert($partialBefore===$koneksi->query("SELECT potongan_spp_nominal,PSB,POMG,DAFTAR_ULANG,potong_du,NO_induk_diknas FROM siswa WHERE id=$id")->fetch_assoc(),'Partial update or retired Advanced flag changed missing fields');
  $dupeNis=(string)random_int(9700000000,9799999999);
  lifecycle_request($base.'/siswa/daftar.php',array_replace($post,['no_induk'=>$dupeNis,'no_induk_diknas'=>$diknas]),$cookies,$year);
  lifecycle_assert((int)$koneksi->query("SELECT COUNT(*) FROM siswa WHERE NO_INDUK='$dupeNis'")->fetch_row()[0]===0,'Duplicate Diknas accepted in same unit');
- lifecycle_request($base.'/siswa/daftar.php',array_replace($update,['no_induk_diknas'=>'']),$cookies,$year);
+ lifecycle_request($base.'/siswa/daftar.php',array_replace($update,['no_induk_diknas'=>'','student_version'=>$editVersion()]),$cookies,$year);
  lifecycle_assert($koneksi->query("SELECT NO_induk_diknas FROM siswa WHERE id=$id")->fetch_row()[0]===null,'Cleared Diknas is not NULL');
  $master=lifecycle_request($base.'/master_spp.php?tahun='.rawurlencode($year),null,$cookies,$year);
  lifecycle_request($base.'/master_spp.php',['aksi'=>'terbitkan','csrf_token'=>lifecycle_token($master['body'],'spp-publish-form'),'tahun_ajaran'=>$year,'selected_students'=>[$nis],'expected_rate_version'=>lifecycle_version($master['body']),'confirm_spp_publish'=>'1'],$cookies,$year);
@@ -129,8 +134,10 @@ try{
   lifecycle_assert($rejected,'Published base rate changed');
  }
  lifecycle_assert((float)$koneksi->query("SELECT nominal_tagihan FROM tagihan_spp WHERE no_induk='$nis' AND bulan='08'")->fetch_row()[0]===225000.0,'Rejected tariff edit changed bill');
+ $update['student_version']=$editVersion();
  $update['potongan_spp_nominal']='250.000';lifecycle_request($base.'/siswa/daftar.php',$update,$cookies,$year);
  lifecycle_assert((float)$koneksi->query("SELECT nominal_tagihan FROM tagihan_spp WHERE no_induk='$nis' AND bulan='08'")->fetch_row()[0]===0.0,'Full nominal discount');
+ $update['student_version']=$editVersion();
  $update['potongan_spp_nominal']='30.000';lifecycle_request($base.'/siswa/daftar.php',$update,$cookies,$year);
  $future=$koneksi->query("SELECT nominal_tagihan,potongan_nominal_ditetapkan_snapshot FROM tagihan_spp WHERE no_induk='$nis' AND bulan='08'")->fetch_assoc();
  lifecycle_assert((float)$future['nominal_tagihan']===220000.0&&(float)$future['potongan_nominal_ditetapkan_snapshot']===30000.0,'Individual discount not applied to unpaid bill');

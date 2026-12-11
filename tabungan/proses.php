@@ -1,16 +1,14 @@
 <?php
-// ============================================
-// tabungan/proses.php — Handler Tabungan Masuk/Keluar
-// ============================================
 session_start();
 date_default_timezone_set('Asia/Jakarta');
-require_once '../koneksi.php';
-require_once '../includes/auth.php';
-require_once '../includes/financial_request.php';
-require_once '../includes/savings_notes.php';
-require_once '../includes/savings_authorization.php';
-require_once '../includes/transaction_entry_date.php';
-require_once '../includes/savings_entry_return.php';
+require_once __DIR__.'/../koneksi.php';
+require_once __DIR__.'/../includes/auth.php';
+require_once __DIR__.'/../includes/financial_request.php';
+require_once __DIR__.'/../includes/savings_notes.php';
+require_once __DIR__.'/../includes/savings_authorization.php';
+require_once __DIR__.'/../includes/savings_owners.php';
+require_once __DIR__.'/../includes/transaction_entry_date.php';
+require_once __DIR__.'/../includes/savings_entry_return.php';
 requireRole(['admin', 'kasir']);
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
@@ -18,135 +16,105 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     exit;
 }
 
-$aksi      = $_POST['aksi'] ?? '';
-$no_induk = is_string($_POST['no_induk']??'')?trim($_POST['no_induk']??''):'';
-$rawNominal = is_string($_POST['nominal']??'')?trim($_POST['nominal']??''):'';
-$nominal = preg_match('/^[0-9]+(?:[.,][0-9]{1,2})?$/D',$rawNominal)?(float)str_replace(',','.',$rawNominal):NAN;
-$keterangan = is_string($_POST['keterangan']??'')?trim($_POST['keterangan']??''):'';
-$user_id   = (string)($_SESSION['admin_id'] ?? '');
-$requestKey = (string)($_POST['request_key'] ?? '');
-$entryContext=savings_entry_context($_POST,'entry_');
-$entryReturn=savings_entry_return_url(is_string($aksi)?$aksi:'',$_POST,$entryContext);
-
-if (empty($_SESSION['csrf_savings']) || !hash_equals($_SESSION['csrf_savings'], (string)($_POST['csrf_token'] ?? ''))) {
-    $_SESSION['flash'] = ['type'=>'error', 'msg'=>'Permintaan tabungan tidak valid atau sesi telah kedaluwarsa. Muat ulang formulir.'];
-    header('Location: ' . $entryReturn);
-    exit;
+$action = $_POST['aksi'] ?? null;
+$kind = $action === 'keluar' ? 'keluar' : 'masuk';
+$context = savings_entry_context($_POST, 'entry_');
+$identity = savings_entry_identity($_POST);
+$csrf = $_POST['csrf_token'] ?? null;
+if (!is_string($csrf) || empty($_SESSION['csrf_savings']) || !hash_equals($_SESSION['csrf_savings'], $csrf)) {
+    savings_entry_redirect($kind, $identity, $context, 'error',
+        'Permintaan tabungan tidak valid atau sesi telah kedaluwarsa. Muat ulang formulir.');
 }
-
-require_once __DIR__.'/../includes/savings_owners.php';
-$_SESSION['savings_entry_draft']=$_POST;
-try{
-    $tanggal_dt=transaction_entry_timestamp($_POST['tanggal']??null);
-    $canonicalAmount=so_amount($rawNominal);$nominal=(float)$canonicalAmount;if(mb_strlen($keterangan)>255)throw new DomainException('Keterangan maksimal 255 karakter.');
-    $target=so_resolve($koneksi,$_POST,true);$no_induk=$target['identity'];
-    if(!is_finite($nominal)||$nominal<=0||$nominal>9999999999999.99||!in_array($aksi,['masuk','keluar'],true))throw new DomainException('Isi nominal positif dengan maksimal dua desimal.');
-    if(!preg_match('/^[a-f0-9]{32}$/D',$requestKey))throw new DomainException('Kunci transaksi tidak valid.');
-    if($target['owner_type']==='account'){
-        require_once __DIR__.'/../includes/legacy_operational_bank.php';
-        $requestTime=$_POST['request_time']??null;
-        if(!is_string($requestTime))throw new DomainException('Waktu formulir tidak valid. Muat ulang formulir.');
-        $stamp=transaction_entry_timestamp($_POST['tanggal']??null,$requestTime);
-        $saved=lop_bank_new($koneksi,(int)$_SESSION['admin_id'],unit_active_id(),(int)$target['owner_id'],['amount'=>number_format($nominal,2,'.',''),'direction'=>$aksi==='masuk'?'in':'out','date'=>$stamp,'note'=>$keterangan],hash('sha256','entry:'.$requestKey));
-        $_SESSION['savings_entry_draft']=['tanggal'=>substr($stamp,0,10)];unset($_SESSION['savings_print_prompt']);$_SESSION['flash']=['type'=>'success','msg'=>'Transaksi tabungan berhasil disimpan.'];
-        header('Location: '.savings_entry_return_url($aksi,['owner_id'=>$target['owner_id']],$entryContext));exit;
-    }
-}catch(Throwable $ex){$_SESSION['flash']=['type'=>'error','msg'=>$ex->getMessage()];header('Location: '.$entryReturn);exit;}
-
-// Validasi dasar
-if (!$no_induk || !is_finite($nominal) || $nominal <= 0 || !in_array($aksi, ['masuk', 'keluar'], true)) {
-    $_SESSION['flash'] = ['type' => 'error', 'msg' => 'Data tidak valid! Pastikan siswa dipilih dan nominal diisi.'];
-    header('Location: ' . $entryReturn);
-    exit;
-}
-if (mb_strlen($keterangan, 'UTF-8') > 255) {
-    $_SESSION['flash'] = ['type' => 'error', 'msg' => 'Keterangan maksimal 255 karakter.'];
-    header('Location: ' . $entryReturn);
-    exit;
-}
-if (!savings_notes_ready($koneksi)) {
-    $_SESSION['flash'] = ['type' => 'error', 'msg' => 'Penyimpanan keterangan tabungan belum tersedia. Hubungi administrator sistem.'];
-    header('Location: ' . $entryReturn);
-    exit;
-}
-
-// Mulai DB transaction untuk konsistensi
-$koneksi->begin_transaction();
-
+$actor = (int)$_SESSION['admin_id'];
+$inTransaction = false;
 try {
-    financial_request_reserve($koneksi, $requestKey, 'tabungan_' . $aksi, (int)$_SESSION['admin_id']);
-    require_once __DIR__.'/../includes/legacy_operational_read.php';lop_bank_assert_ready($koneksi,$no_induk);
-    $ledger=savings_locked_ledger($koneksi,$no_induk);
-    require_once __DIR__.'/../includes/student_out.php';sout_assert_student($koneksi,$no_induk);
-    if(!(int)$ledger['student']['id']||(int)$ledger['student']['id']!==(int)$target['student_id'])throw new RuntimeException('Identitas rekening berubah.');
-    $saldo=$ledger['balance']/100;
-    if ($aksi === 'keluar' && $saldo <= 0) {
-        throw new Exception('Saldo tabungan kosong. Penarikan tidak bisa diproses.');
+    if (!in_array($action, ['masuk', 'keluar'], true)) {
+        throw new DomainException('Jenis transaksi tabungan tidak valid.');
+    }
+    $target = so_resolve($koneksi, $_POST, true);
+    $identity = $target['owner_type'] === 'account' ? ['owner_id'=>$target['owner_id']] : ['student_id'=>$target['student_id']];
+    $rawAmount = $_POST['nominal'] ?? null;
+    if (!is_string($rawAmount)) throw new DomainException('Isi nominal setoran atau penarikan.');
+    $amount = so_amount($rawAmount);
+    $cents = lf_cents($amount);
+    $note = $_POST['keterangan'] ?? '';
+    if (!is_string($note) || mb_strlen(trim($note)) > 255) throw new DomainException('Keterangan maksimal 255 karakter.');
+    $note = trim($note);
+    $requestKey = $_POST['request_key'] ?? null;
+    if (!is_string($requestKey) || !preg_match('/^[a-f0-9]{32}$/D', $requestKey)) {
+        throw new DomainException('Kunci transaksi tidak valid. Muat ulang formulir.');
     }
 
-    if ($aksi === 'keluar' && $nominal > $saldo) {
-        throw new Exception('Nominal penarikan melebihi saldo tabungan! Saldo: ' . savings_money($saldo));
-    }
-
-    // 2) Hitung saldo baru
-    $saldo_baru = ($aksi === 'masuk') ? $saldo + $nominal : $saldo - $nominal;
-    if ($saldo_baru < -0.001) {
-        throw new Exception('Transaksi ditolak karena akan membuat saldo tabungan minus.');
-    }
-    if ($saldo_baru < 0) {
-        $saldo_baru = 0;
-    }
-
-    // 3) Upsert tabel tabungan
-    $stmt2 = $koneksi->prepare(
-        "INSERT INTO tabungan (NO_INDUK, SALDO) VALUES (?, ?)
-         ON DUPLICATE KEY UPDATE SALDO = ?"
-    );
-    $stmt2->bind_param('sdd', $no_induk, $saldo_baru, $saldo_baru);
-    $stmt2->execute();
-    $stmt2->close();
-
-    // 4) Insert ke transaksi_m (masuk) atau transaksi_k (keluar)
-    if ($aksi === 'masuk') {
-        $stmt3 = $koneksi->prepare(
-            "INSERT INTO transaksi_m (NO_INDUK, TANGGAL, MASUK, KELUAR, user_id, keterangan) VALUES (?, ?, ?, 0, ?, ?)"
-        );
-        $stmt3->bind_param('ssdss', $no_induk, $tanggal_dt, $nominal, $user_id, $keterangan);
+    if ($target['owner_type'] === 'account') {
+        require_once __DIR__.'/../includes/legacy_operational_bank.php';
+        $requestTime = $_POST['request_time'] ?? null;
+        if (!is_string($requestTime)) throw new DomainException('Waktu formulir tidak valid. Muat ulang formulir.');
+        $timestamp = transaction_entry_timestamp($_POST['tanggal'] ?? null, $requestTime);
+        lop_bank_new($koneksi, $actor, unit_active_id(), (int)$target['owner_id'], [
+            'amount'=>$amount, 'direction'=>$kind==='masuk'?'in':'out', 'date'=>$timestamp, 'note'=>$note,
+        ], hash('sha256', 'entry:'.$requestKey));
+        $message = 'Transaksi tabungan berhasil disimpan.';
     } else {
-        $stmt3 = $koneksi->prepare(
-            "INSERT INTO transaksi_k (NO_INDUK, TANGGAL, MASUK, KELUAR, user_id, keterangan) VALUES (?, ?, 0, ?, ?, ?)"
-        );
-        $stmt3->bind_param('ssdss', $no_induk, $tanggal_dt, $nominal, $user_id, $keterangan);
+        $timestamp = transaction_entry_timestamp($_POST['tanggal'] ?? null);
+        if (!savings_notes_ready($koneksi)) {
+            throw new RuntimeException('Penyimpanan keterangan tabungan belum tersedia. Hubungi administrator sistem.');
+        }
+        $nis = $target['identity'];
+        $koneksi->begin_transaction();
+        $inTransaction = true;
+        financial_request_reserve($koneksi, $requestKey, 'tabungan_'.$kind, $actor);
+        $ledger = savings_locked_ledger($koneksi, $nis, false);
+        require_once __DIR__.'/../includes/student_out.php';
+        sout_assert_student($koneksi, $nis);
+        if ((int)$ledger['student']['id'] !== (int)$target['student_id']) {
+            throw new RuntimeException('Identitas rekening berubah.');
+        }
+        if ($kind === 'keluar' && $ledger['balance'] <= 0) {
+            throw new DomainException('Saldo tabungan kosong. Penarikan tidak bisa diproses.');
+        }
+        if ($kind === 'keluar' && $cents > $ledger['balance']) {
+            throw new DomainException('Nominal penarikan melebihi saldo tabungan! Saldo: '.savings_money($ledger['balance']/100));
+        }
+        $balance = null;
+        if ($kind === 'keluar') {
+            $limit = savings_student_withdrawal_limit($ledger['rows'], $ledger['opening'], $ledger['balance'], $timestamp);
+            if ($cents > $limit) {
+                throw new DomainException('Saldo berjalan pada tanggal yang dipilih tidak mencukupi. Maksimum penarikan: '.savings_money($limit/100).'.');
+            }
+            $balance = $ledger['balance'] - $cents;
+        }
+
+        $table = $kind==='masuk' ? 'transaksi_m' : 'transaksi_k';
+        $incoming = $kind==='masuk' ? $amount : '0.00';
+        $outgoing = $kind==='keluar' ? $amount : '0.00';
+        $operator = (string)$actor;
+        $stmt = $koneksi->prepare("INSERT INTO $table (NO_INDUK,TANGGAL,MASUK,KELUAR,user_id,keterangan) VALUES (?,?,?,?,?,?)");
+        $stmt->bind_param('ssssss', $nis, $timestamp, $incoming, $outgoing, $operator, $note);
+        $journalId = transaction_entry_insert($koneksi, $timestamp, static fn() => $stmt->execute());
+        $stmt->close();
+        $newRow = ['id'=>$journalId, 'unit_id'=>unit_active_id(), 'NO_INDUK'=>$nis, 'TANGGAL'=>$timestamp,
+            'MASUK'=>(float)$incoming, 'KELUAR'=>(float)$outgoing, 'user_id'=>$operator, 'keterangan'=>$note, 'jenis'=>$kind];
+        $balance ??= savings_ledger_balance(array_merge($ledger['rows'], [$newRow]), true, $ledger['opening']);
+        savings_store_balance($koneksi, $nis, $balance);
+        if (savings_authorization_ready($koneksi)) {
+            savings_event($koneksi, $newRow, 'created', $actor, null, savings_snapshot($newRow, $ledger['student'])['data'],
+                'created:'.$kind.':'.$journalId);
+        }
+        financial_request_complete($koneksi, $requestKey, $journalId);
+        $koneksi->commit();
+        $inTransaction = false;
+        $message = 'Tabungan '.$kind.' '.savings_money($cents/100).' berhasil disimpan!';
     }
-    $journalId = transaction_entry_insert($koneksi, $tanggal_dt, static fn() => $stmt3->execute());
-    $stmt3->close();
-
-    $newRow=['id'=>$journalId,'unit_id'=>unit_active_id(),'NO_INDUK'=>$no_induk,'TANGGAL'=>$tanggal_dt,'MASUK'=>$aksi==='masuk'?$nominal:0,'KELUAR'=>$aksi==='keluar'?$nominal:0,'user_id'=>$user_id,'keterangan'=>$keterangan,'jenis'=>$aksi];
-    savings_ledger_balance(array_merge($ledger['rows'],[$newRow]),true,$ledger['opening']);
-    if(savings_authorization_ready($koneksi))savings_event($koneksi,$newRow,'created',(int)$user_id,null,savings_snapshot($newRow,$ledger['student'])['data'],'created:'.$aksi.':'.$journalId);
-    financial_request_complete($koneksi, $requestKey, $journalId);
-    $koneksi->commit();
-
-    $_SESSION['savings_entry_draft']=['tanggal'=>substr($tanggal_dt,0,10)];
     unset($_SESSION['savings_print_prompt']);
-
-    $label = $aksi === 'masuk' ? 'masuk' : 'keluar';
-    $_SESSION['flash'] = [
-        'type' => 'success',
-        'msg'  => 'Tabungan ' . $label . ' ' . savings_money($nominal) . ' berhasil disimpan!'
-    ];
-    header('Location: '.savings_entry_return_url($aksi,['student_id'=>$target['student_id']],$entryContext));
-    exit;
-
-} catch (Throwable $e) {
-    $koneksi->rollback();
-    if ($e instanceof FinancialRequestReplayException) unset($_SESSION['savings_entry_draft']);
-    if ($e instanceof mysqli_sql_exception) {
-        error_log('Gagal menyimpan tabungan: kesalahan database ' . $e->getCode());
+    savings_entry_redirect($kind, $identity, $context, 'success', $message, ['tanggal'=>substr($timestamp,0,10)]);
+} catch (Throwable $error) {
+    if ($inTransaction) $koneksi->rollback();
+    if ($error instanceof mysqli_sql_exception) {
+        error_log('Gagal menyimpan tabungan: kode database '.$error->getCode());
     }
-    $_SESSION['flash'] = ['type' => 'error', 'msg' => $e instanceof mysqli_sql_exception
+    $message = $error instanceof mysqli_sql_exception
         ? 'Tabungan gagal disimpan. Periksa data dan hubungi administrator jika masalah berulang.'
-        : $e->getMessage()];
-    header('Location: ' . $entryReturn);
-    exit;
+        : $error->getMessage();
+    $draft = $error instanceof FinancialRequestReplayException ? [] : $_POST;
+    savings_entry_redirect($kind, $identity, $context, 'error', $message, $draft);
 }

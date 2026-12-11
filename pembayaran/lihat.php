@@ -9,13 +9,12 @@ require_once '../koneksi.php';
 require_once '../includes/auth.php';
 require_once '../includes/pagination.php';
 require_once '../includes/transaction_authorization.php';
-require_once '../includes/payment_archive.php';
 require_once '../includes/payment_history.php';
 require_once '../includes/history_operator_filter.php';
 require_once '../includes/history_class_filter.php';
 require_once '../includes/migrated_history.php';
-$rombelFilter=history_class_filter($koneksi,$_GET);
 requireRole(['admin', 'kasir', 'bendahara']);
+$rombelFilter=history_class_filter($koneksi,$_GET);
 if (empty($_SESSION['csrf_payment'])) $_SESSION['csrf_payment'] = bin2hex(random_bytes(32));
 
 $flash = $_SESSION['flash'] ?? null;
@@ -35,60 +34,43 @@ $printPaymentUrl = $isAnnualPayment
     ? '../laporan/cetak_struk_tahunan.php?' . http_build_query(['batch' => $printBatchToken])
     : '../laporan/cetak_struk.php?' . http_build_query(['id' => $printPaymentId]);
 
-function month_code($value) {
-    $map = [
-        'Januari' => '01', 'Februari' => '02', 'Maret' => '03', 'April' => '04',
-        'Mei' => '05', 'Juni' => '06', 'Juli' => '07', 'Agustus' => '08',
-        'September' => '09', 'Oktober' => '10', 'November' => '11', 'Desember' => '12'
-    ];
-    if (isset($map[$value])) return $map[$value];
-    return str_pad((string)$value, 2, '0', STR_PAD_LEFT);
-}
-
-function format_payment_datetime($value): array { return spp_date_parts($value); }
-
-function payment_was_updated($createdAt, $updatedAt): bool {
-    $created = strtotime((string)$createdAt);
-    $updated = strtotime((string)$updatedAt);
-    return $created && $updated && $updated > ($created + 1);
-}
-
 // Filter
-if(isset($_GET['search_plain'])){
-    if(!is_scalar($_GET['search_plain'])){http_response_code(400);exit('Pencarian tidak valid.');}
-    if((string)$_GET['search_plain']!==(string)($_GET['search']??''))unset($_GET['student_id']);
-    $_GET['search']=(string)$_GET['search_plain'];unset($_GET['search_plain']);
-}
-$search     = trim($_GET['search'] ?? '');
-$dateParam = static function (string $key): string {
-    $value = trim((string)($_GET[$key] ?? ''));
-    return preg_match('/^\d{4}-\d{2}-\d{2}$/', $value) ? $value : '';
-};
-$filter_tanggal = $dateParam('tanggal');
-$filter_tanggal_awal = $dateParam('tanggal_awal') ?: ($filter_tanggal ?: date('Y-m-01'));
-$filter_tanggal_akhir = $dateParam('tanggal_akhir') ?: ($filter_tanggal ?: date('Y-m-d'));
-if ($filter_tanggal_awal > $filter_tanggal_akhir) {
-    [$filter_tanggal_awal, $filter_tanggal_akhir] = [$filter_tanggal_akhir, $filter_tanggal_awal];
-}
-$allowedPageSizes = [10, 25, 50];
-$perPage = page_size_param('per_page', $allowedPageSizes, 10);
-$page = page_int_param('page');
-$operatorOptions = history_operator_options($koneksi);
-try { $operators = history_operator_choices($_GET['operator'] ?? null, $operatorOptions); }
-catch (InvalidArgumentException $error) { http_response_code(400); exit(htmlspecialchars($error->getMessage(),ENT_QUOTES,'UTF-8')); }
-
-$isArchive = ($_GET['view'] ?? '') === 'deleted';
 try {
+    foreach(['search','search_plain','student_id','owner_id','selected','page','per_page'] as $key){
+        if(isset($_GET[$key])&&!is_string($_GET[$key]))throw new InvalidArgumentException('Parameter riwayat tidak valid.');
+    }
+    if(isset($_GET['search_plain'])){
+        if($_GET['search_plain']!==($_GET['search']??''))unset($_GET['student_id']);
+        $_GET['search']=$_GET['search_plain'];unset($_GET['search_plain']);
+    }
+    $search=trim($_GET['search']??'');
+    [$filter_tanggal_awal,$filter_tanggal_akhir,$endExclusive]=payment_history_dates($_GET);
+    $isArchive=mh_choice($_GET,'view',['active','deleted'],'active')==='deleted';
+    if($isArchive||unit_all_readonly()){
+        require_once __DIR__.'/../includes/read_session.php';
+        read_session_release();
+    }
+    $perPage=page_size_param('per_page',PAYMENT_HISTORY_PAGE_SIZES,PAYMENT_HISTORY_DEFAULT_PAGE_SIZE);
+    $page=page_int_param('page');
+    $operatorOptions=history_operator_options($koneksi);
+    $operators=history_operator_choices($_GET['operator']??null,$operatorOptions);
     $history=mh_payment_page($koneksi,$_GET,$rombelFilter,$operators,
-        $filter_tanggal_awal.' 00:00:00',date('Y-m-d H:i:s',strtotime($filter_tanggal_akhir.' +1 day')),$page,$perPage);
+        $filter_tanggal_awal.' 00:00:00',$endExclusive,$page,$perPage);
 } catch(InvalidArgumentException $e) {http_response_code(400);exit(authorization_escape($e->getMessage()));}
 $_GET['page']=$history['page'];
+$_GET['per_page']=$perPage;
+$_GET['tanggal_awal']=$filter_tanggal_awal;
+$_GET['tanggal_akhir']=$filter_tanggal_akhir;
 $paymentRows=$history['rows'];$totalPayments=$history['total'];$totalPages=$history['pages'];$page=$history['page'];$offset=$history['offset'];
 $feeMaster=$history['fee_master'];
 
 $paymentPaginationQuery = pagination_query(['per_page' => $perPage, 'view'=>$isArchive?'deleted':'active','rombel'=>$rombelFilter['values']]);
 unset($paymentPaginationQuery['selected']);
-$activityGroups = payment_activity_for_payments($koneksi, array_column($paymentRows, 'id'));
+$activityGroups = [];
+if($isArchive||!operational_role()){
+    $nativeIds=array_filter(array_column($paymentRows,'id'),static fn($id)=>$id>0);
+    $activityGroups=payment_activity_for_payments($koneksi,$nativeIds);
+}
 if ($isArchive) {
     foreach ($paymentRows as &$row) {
         foreach (array_reverse($activityGroups[(int)$row['id']] ?? []) as $event) {
@@ -102,7 +84,7 @@ if ($isArchive) {
 } else {
     $paymentRows = payment_period_meta_for_rows($koneksi,$paymentRows);
 }
-$tabQuery = $_GET; unset($tabQuery['page']);
+$tabQuery = $_GET; unset($tabQuery['page'], $tabQuery['selected']);
 $activeTabUrl = 'lihat.php?' . http_build_query(array_merge($tabQuery,['view'=>'active']));
 $archiveTabUrl = 'lihat.php?' . http_build_query(array_merge($tabQuery,['view'=>'deleted']));
 
@@ -114,10 +96,11 @@ $selectedId=(int)($selectedRow['id']??0);
 $selectedModel=null;
 if($selectedRow) {
     $scope=unit_active_id();
-    unit_set_context($koneksi,(int)$selectedRow['unit_id']);
+    $selectedUnit=(int)$selectedRow['unit_id'];
+    if($scope!==$selectedUnit)unit_set_context($koneksi,$selectedUnit);
     try { $selectedModel=payment_history_model($koneksi,$selectedId,$isArchive); }
     catch(Throwable $error) { $detailError=$error->getMessage(); }
-    unit_set_context($koneksi,$scope);
+    finally { if($scope!==$selectedUnit)unit_set_context($koneksi,$scope); }
 }
 if($showPrintPrompt) {
     try {
@@ -126,14 +109,6 @@ if($showPrintPrompt) {
     } catch(Throwable $error) { $showPrintPrompt=false; }
 }
 
-// Months list
-$bln_list = [
-    '01' => 'Januari', '02' => 'Februari', '03' => 'Maret', '04' => 'April',
-    '05' => 'Mei', '06' => 'Juni', '07' => 'Juli', '08' => 'Agustus',
-    '09' => 'September', '10' => 'Oktober', '11' => 'November', '12' => 'Desember'
-];
-$firstShown = $totalPayments > 0 ? $offset + 1 : 0;
-$lastShown = $totalPayments > 0 ? min($offset + count($paymentRows), $totalPayments) : 0;
 $periodLabel = $filter_tanggal_awal === $filter_tanggal_akhir
     ? spp_date_label($filter_tanggal_awal)
     : spp_date_label($filter_tanggal_awal) . ' - ' . spp_date_label($filter_tanggal_akhir);
@@ -219,6 +194,7 @@ filter_output_start();
           <div class="field-row report-date-range-field">
             <label class="field-label"><?= $isArchive ? "Tanggal Penghapusan" : "Tanggal Transaksi" ?></label>
             <div class="report-date-range-control report-date-range-picker" data-range-picker data-empty-label="<?= htmlspecialchars($periodLabel) ?>">
+              <?php if(($_GET['all_periods']??'')==='1'): ?><input type="hidden" name="all_periods" value="1" data-range-all-periods><?php endif; ?>
               <input type="hidden" name="tanggal_awal" value="<?= htmlspecialchars($filter_tanggal_awal) ?>">
               <input type="hidden" name="tanggal_akhir" value="<?= htmlspecialchars($filter_tanggal_akhir) ?>">
               <button type="button" class="report-date-range-button" aria-expanded="false">
@@ -242,7 +218,7 @@ filter_output_start();
           </div>
           <?php history_operator_field($operatorOptions,'payment-history-operator'); history_class_field($rombelFilter,'payment-history-rombel'); ?>
           <div class="field-row"><label class="field-label">Data per halaman</label><select class="field-input field-select filter-sel" name="per_page" aria-label="Jumlah pembayaran per halaman">
-            <?php foreach ($allowedPageSizes as $pageSize): ?>
+            <?php foreach (PAYMENT_HISTORY_PAGE_SIZES as $pageSize): ?>
             <option value="<?= $pageSize ?>" <?= $perPage === $pageSize ? 'selected' : '' ?>><?= $pageSize ?> / halaman</option>
             <?php endforeach; ?>
           </select></div>
@@ -258,9 +234,13 @@ filter_output_start();
       <div class="ph-workspace" data-payment-workspace data-view="<?= $isArchive?'deleted':'active' ?>">
       <section class="ph-list-panel"><?php if($feeMaster): ?><p class="ph-period-summary">Transaksi biaya: <strong><?= authorization_escape($feeMaster['nama']) ?></strong>. Total Bayar tetap menunjukkan seluruh isi struk.</p><?php endif; ?><header class="ph-panel-heading"><div><h3> Daftar Transaksi</h3></div></header>
       <div class="ph-record-list">
-      <?php foreach($paymentRows as $i=>$row): $id=(int)$row['id'];$href='lihat.php?'.http_build_query(array_merge($_GET,['selected'=>$id]));$rowCaps=$id<0?['can_print'=>true]:payment_capabilities($koneksi,$row,$activityGroups[$id]??[],$isArchive,[]); ?><article class="ph-record-card">
-      <a href="<?= authorization_escape($href) ?>" class="ph-record <?= $id===$selectedId?'is-selected':'' ?> <?= $isArchive?'is-deleted':'' ?>" data-payment-record data-id="<?= $id ?>" data-unit="<?= (int)$row['unit_id'] ?>" <?= $id===$selectedId?'aria-current="true"':'' ?>><span class="ph-record-number"><?= $offset+$i+1 ?></span><div class="ph-record-identity"><strong><?= authorization_escape($row['NO_INDUK']) ?></strong><span><?= authorization_escape($row['NAMA']) ?></span><small><?= ($row['owner_type']??'student')==='account'?'Pemilik rekening non-siswa':'Siswa / Diknas '.authorization_escape($row['NO_induk_diknas']?:'Tidak tercatat') ?></small><?= unit_record_badge($row) ?></div><span class="kelas-badge">Kelas <?= authorization_escape(payment_history_class($row['kelas_transaksi'])) ?></span><div class="ph-record-period"><small>Periode</small><span> <?= payment_history_period_html($row) ?></span><small class="ph-time-note"><?= authorization_escape(payment_time_parts($row)['date']) ?><br><?= authorization_escape(payment_time_parts($row)['time']) ?></small></div><div class="ph-record-total"><small>Total Bayar</small><strong><?= payment_history_money($row['total_jumlah']) ?></strong><?php if($feeMaster): ?><small><?= authorization_escape($feeMaster['nama']) ?>: <?= payment_history_money($row['fee_amount']) ?></small><?php endif; ?></div><span class="ph-status <?= $isArchive?'is-deleted':'' ?>"><?= $isArchive?'Dihapus':($id<0?'Legacy':'SistemSPP') ?></span></a>
-      <?php if(!$isArchive&&$rowCaps['can_print']): ?><div class="ph-record-print"><a class="btn btn-ghost history-receipt-button" data-print-payment href="../laporan/cetak_struk.php?id=<?= $id ?><?= $feeMaster?'&amp;fee_master_id='.(int)$feeMaster['id']:'' ?>" target="_blank" rel="noopener">Cetak Bukti Transaksi</a></div><?php endif; ?></article>
+      <?php foreach($paymentRows as $i=>$row): $id=(int)$row['id'];$href='lihat.php?'.http_build_query(array_merge($_GET,['selected'=>$id]));
+        $creator=operational_role()?null:payment_activity_summary($activityGroups[$id]??[])['creator'];
+        $canPrint=!$isArchive&&($id<0||payment_print_allowed((int)$row['unit_id'],(int)($creator['actor_id']??0)));
+        $cashTime=payment_time_parts($row);
+      ?><article class="ph-record-card">
+      <a href="<?= authorization_escape($href) ?>" class="ph-record <?= $id===$selectedId?'is-selected':'' ?> <?= $isArchive?'is-deleted':'' ?>" data-payment-record data-id="<?= $id ?>" data-unit="<?= (int)$row['unit_id'] ?>" <?= $id===$selectedId?'aria-current="true"':'' ?>><span class="ph-record-number"><?= $offset+$i+1 ?></span><div class="ph-record-identity"><strong><?= authorization_escape($row['NO_INDUK']) ?></strong><span><?= authorization_escape($row['NAMA']) ?></span><small><?= ($row['owner_type']??'student')==='account'?'Pemilik rekening non-siswa':'Siswa / Diknas '.authorization_escape($row['NO_induk_diknas']?:'Tidak tercatat') ?></small><?= unit_record_badge($row) ?></div><span class="kelas-badge">Kelas <?= authorization_escape(payment_history_class($row['kelas_transaksi'])) ?></span><div class="ph-record-period"><small>Periode</small><span> <?= payment_history_period_html($row) ?></span><small class="ph-time-note"><?= authorization_escape($cashTime['date']) ?><br><?= authorization_escape($cashTime['time']) ?></small></div><div class="ph-record-total"><small>Total Bayar</small><strong><?= payment_history_money($row['total_jumlah']) ?></strong><?php if($feeMaster): ?><small><?= authorization_escape($feeMaster['nama']) ?>: <?= payment_history_money($row['fee_amount']) ?></small><?php endif; ?></div><span class="ph-status <?= $isArchive?'is-deleted':'' ?>"><?= $isArchive?'Dihapus':($id<0?'Legacy':'SistemSPP') ?></span></a>
+      <?php if($canPrint): ?><div class="ph-record-print"><a class="btn btn-ghost history-receipt-button" data-print-payment href="../laporan/cetak_struk.php?id=<?= $id ?><?= $feeMaster?'&amp;fee_master_id='.(int)$feeMaster['id']:'' ?>" target="_blank" rel="noopener">Cetak Bukti Transaksi</a></div><?php endif; ?></article>
       <?php endforeach; ?>
       <?php if(!$paymentRows): ?><div class="ph-empty"><h3>Tidak ada transaksi sesuai filter</h3><p><?= $isArchive?'Arsip menggunakan tanggal penghapusan.':'Ubah periode atau pencarian siswa untuk melihat transaksi lain.' ?></p></div><?php endif; ?>
       </div>

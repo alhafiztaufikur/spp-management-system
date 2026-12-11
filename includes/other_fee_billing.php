@@ -10,6 +10,24 @@ function ofb_cents(mixed $value): int {
     return (int)$m[1]*100+(int)str_pad($m[2]??'',2,'0');
 }
 function ofb_money(int $cents): string {return intdiv($cents,100).'.'.str_pad((string)($cents%100),2,'0',STR_PAD_LEFT);}
+function ofb_input_cents(mixed $raw): int {
+    if (!is_string($raw) && !is_int($raw) && !is_float($raw)) throw new DomainException('Nominal Biaya Lain tidak valid.');
+    $value = trim((string)$raw);
+    if (preg_match('/^(?:[0-9]+|[0-9]{1,3}(?:\.[0-9]{3})+)(?:,[0-9]{1,2})?$/D', $value)) {
+        $value = str_replace(['.', ','], ['', '.'], $value);
+    }
+    if (!preg_match('/^[0-9]+(?:\.[0-9]{1,2})?$/D', $value)) {
+        throw new DomainException('Gunakan nominal positif atau nol dengan maksimal dua desimal.');
+    }
+    if (strlen(ltrim(explode('.', $value, 2)[0], '0')) > 13) {
+        throw new DomainException('Nominal biaya melebihi batas penyimpanan.');
+    }
+    return ofb_cents($value);
+}
+function ofb_amount_label(float|string|int $amount): string {
+    $decimal = (float)$amount;
+    return number_format($decimal, floor($decimal) === $decimal ? 0 : 2, ',', '.');
+}
 function ofb_write(mysqli $db,string $sql,array $args=[]): void { $s=$db->prepare($sql);try{if($args)$s->bind_param(str_repeat('s',count($args)),...$args);$s->execute();}finally{$s->close();}}
 function ofb_invalidate(mysqli $db): void {$GLOBALS['ofb_generation'][$db->thread_id]=($GLOBALS['ofb_generation'][$db->thread_id]??0)+1;}
 

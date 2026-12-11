@@ -1,13 +1,13 @@
 'use strict';
 document.addEventListener('DOMContentLoaded', () => {
-  const data=document.getElementById('student-tariff-data'),dialog=document.getElementById('student-tariff-dialog');
-  if(!data||!dialog)return;
-  const contexts=JSON.parse(data.textContent),form=document.getElementById('student-tariff-form');
+  const dialog=document.getElementById('student-tariff-dialog');
+  if(!dialog)return;
+  const form=document.getElementById('student-tariff-form'),list=document.getElementById('spp-student-list');
   const amount=form.elements.nominal_akhir,start=form.elements.start_period,feedback=document.getElementById('sct-feedback');
   const reset=document.getElementById('sct-reset'),save=document.getElementById('sct-save');
   const money=n=>'Rp '+Number(n).toLocaleString('id-ID',{maximumFractionDigits:2});
   const typed=n=>Number(n).toLocaleString('id-ID',{maximumFractionDigits:2});
-  let current=null,opener=null,busy=false,resetMode=false,customDraft='';
+  let current=null,opener=null,busy=false,loading=false,resetMode=false,customDraft='';
   function cents(raw){
     raw=raw.trim();
     if(/^(?:[0-9]+|[0-9]{1,3}(?:\.[0-9]{3})+)(?:,[0-9]{1,2})?$/.test(raw))raw=raw.replace(/\./g,'').replace(',','.');
@@ -18,16 +18,26 @@ document.addEventListener('DOMContentLoaded', () => {
     return value<=999999999999999n?value:null;
   }
   function rowFor(id){return document.querySelector('.spp-publish-row[data-student-id="'+id+'"]');}
+  function startMonth(row){
+    return row.querySelector('select[name^="start_month["]')?.value ?? row.querySelector('[data-start-month]')?.dataset.startMonth;
+  }
+  function paintRate(row){
+    const rates=JSON.parse(row.dataset.monthlyRates||'{}'),period=rates[startMonth(row)];
+    if(!period)return;
+    const [amount,kind]=period;
+    row.querySelector('[data-student-rate]').textContent=money(amount);
+    const badge=row.querySelector('[data-student-rate-badge]');
+    const varied=new Set(Object.values(rates).map(([rate])=>rate)).size>1;
+    badge.textContent=kind===2?'Tagihan dipertahankan':kind===1?'Tarif Khusus':varied?'Tarif Bervariasi':'';
+    badge.hidden=!badge.textContent;
+  }
   function paintRow(context){
     const row=rowFor(context.student_id);if(!row)return;
-    const month=row.querySelector('[name^="start_month["]')?.value;
-    const period=context.periods.find(p=>p.month===month)||context.periods[0];
-    const value=p=>p.locked&&p.bill_id?p.before:p.rate;
-    row.querySelector('[data-student-rate]').textContent=money(value(period));
-    const badge=row.querySelector('[data-student-rate-badge]');
-    const varied=new Set(context.periods.map(p=>String(value(p)))).size>1;
-    badge.textContent=period.locked&&period.bill_id&&period.custom?'Tagihan dipertahankan':period.custom?'Tarif Khusus':varied?'Tarif Bervariasi':'';
-    badge.hidden=!badge.textContent;badge.title=period.label+(varied?' · tarif antarbulan berbeda':'');
+    row.dataset.monthlyRates=JSON.stringify(Object.fromEntries(context.periods.map(p=>{
+      const preserved=p.locked&&p.bill_id;
+      return [p.month,[preserved?p.before:p.rate,p.custom?(preserved?2:1):0]];
+    })));
+    paintRate(row);
   }
   function paintPublication(context,summary){
     const status=rowFor(context.student_id)?.querySelector('[data-student-bill-status]');
@@ -82,17 +92,39 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('sct-preview-summary').textContent=changed+' diperbarui · '+locked+' dipertahankan · '+future+' diterbitkan'+(ineligible?' · '+ineligible+' tidak memenuhi syarat':'');
     reset.disabled=busy||(!resetMode&&!current.periods.slice(offset).some(p=>p.custom));
   }
-  document.querySelectorAll('[data-edit-student-tariff]').forEach(button=>button.addEventListener('click',()=>{
-    current=contexts[button.dataset.editStudentTariff];if(!current)return;
+  list.addEventListener('change',event=>{
+    if(event.target.matches('select[name^="start_month["]'))paintRate(event.target.closest('.spp-publish-row'));
+  });
+  list.addEventListener('click',async event=>{
+    const button=event.target.closest('[data-edit-student-tariff]');
+    if(!button||button.disabled||loading)return;
+    loading=true;
+    button.setAttribute('aria-busy','true');
+    try{
+      const url=new URL(form.action);
+      url.search=new URLSearchParams({tahun:form.elements.tahun_ajaran.value,tarif_siswa:button.dataset.editStudentTariff,unit_tarif:form.elements._operational_unit.value});
+      const response=await fetch(url,{headers:{Accept:'application/json'}});
+      const data=await response.json().catch(()=>null);
+      if(!response.ok||!data?.ok)throw new Error(data?.message||'Rincian tarif belum dapat dibuka. Muat ulang halaman dan coba lagi.');
+      if(data.rate_version!==form.elements.expected_rate_version.value)throw new Error('Tarif tahun ajaran sudah berubah. Muat ulang halaman sebelum mengedit.');
+      current=data.context;
+    }catch(error){
+      const shown=window.showOperationResult?.({type:'error',message:error.message,source:button});
+      if(!shown)window.alert(error.message);
+      return;
+    }finally{
+      loading=false;
+      button.removeAttribute('aria-busy');
+    }
     opener=button;resetMode=false;customDraft='';form.reset();amount.readOnly=false;
     save.textContent='Terapkan Tarif';reset.textContent='Gunakan Tarif Bawaan';feedback.hidden=true;
     form.elements.student_id.value=current.student_id;form.elements.expected_student_version.value=current.version;
     document.getElementById('sct-student-name').textContent=current.name;
     document.getElementById('sct-student-detail').textContent='NIS '+current.nis+' · '+current.class+' · TA '+current.year;
-    const month=rowFor(current.student_id).querySelector('[name^="start_month["]').value;
+    const month=startMonth(rowFor(current.student_id));
     const period=current.periods.find(p=>p.month===month)||current.periods[0];start.value=period.period;amount.value=typed(period.rate);
     render();dialog.showModal();amount.focus();amount.select();
-  }));
+  });
   document.querySelectorAll('[data-sct-close]').forEach(button=>button.addEventListener('click',()=>{if(!busy)dialog.close();}));
   dialog.addEventListener('cancel',event=>{if(busy)event.preventDefault();});
   dialog.addEventListener('close',()=>opener?.focus({preventScroll:true}));
@@ -100,9 +132,6 @@ document.addEventListener('DOMContentLoaded', () => {
   amount.addEventListener('blur',()=>{const value=cents(amount.value);if(value!==null)amount.value=typed(Number(value)/100);});
   start.addEventListener('change',()=>{if(resetMode)amount.value=typed(current.periods.find(p=>p.period===start.value).default.net);render();});
   reset.addEventListener('click',()=>mode(!resetMode));
-  Object.values(contexts).forEach(context=>{
-    paintRow(context);rowFor(context.student_id)?.querySelector('[name^="start_month["]')?.addEventListener('change',()=>paintRow(contexts[context.student_id]));
-  });
   form.addEventListener('submit',async event=>{
     event.preventDefault();if(busy||!form.reportValidity())return;
     busy=true;feedback.hidden=true;const values=new FormData(form);
@@ -111,7 +140,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const response=await fetch(form.action,{method:'POST',body:values,headers:{Accept:'application/json'},credentials:'same-origin'});
       const result=await response.json().catch(()=>null);
       if(!response.ok||!result?.ok)throw new Error(result?.message||'Tarif belum dapat diterapkan. Periksa sesi dan muat ulang bila diperlukan.');
-      contexts[current.student_id]=result.context;paintRow(result.context);paintPublication(result.context,result.year_summary);
+      paintRow(result.context);paintPublication(result.context,result.year_summary);
       document.querySelectorAll('[name="expected_rate_version"]').forEach(input=>{input.value=result.rate_version;input.defaultValue=result.rate_version;});
       let toast=document.getElementById('sct-toast');if(!toast){toast=document.createElement('div');toast.id='sct-toast';toast.className='sct-toast';toast.setAttribute('role','status');document.body.append(toast);}
       toast.textContent='Tarif diterapkan: '+result.result.updated+' diperbarui; '+result.result.created+' diterbitkan; '+result.result.locked+' dipertahankan.'+(result.result.ineligible?' '+result.result.ineligible+' periode tidak memenuhi syarat.':'');toast.hidden=false;

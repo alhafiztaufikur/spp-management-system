@@ -3,19 +3,21 @@ session_start();
 require_once 'koneksi.php';
 require_once 'includes/auth.php';
 require_once 'includes/spp_billing.php';
-require_once 'includes/reports.php';
+require_once 'includes/filter_choices.php';
 require_once 'includes/spp_rate_confirmation.php';
-require_once 'includes/student_tariff_consistency.php';
 require_once 'includes/spp_advance.php';
 require_once 'includes/master_year_limit.php';
+require_once 'includes/spp_publish_request.php';
 requireRole(['admin', 'kasir']);
-lop_preview_tariffs($koneksi);
 if (!spp_billing_schema_ready($koneksi)) die('Schema Master SPP belum tersedia. Hubungi operator untuk migrasi skema.');
 if (empty($_SESSION['csrf_master_spp'])) $_SESSION['csrf_master_spp']=bin2hex(random_bytes(32));
 if (empty($_SESSION['csrf_prior_debt'])) $_SESSION['csrf_prior_debt']=bin2hex(random_bytes(32));
 
 function mspp_e($value): string { return htmlspecialchars((string)$value,ENT_QUOTES,'UTF-8'); }
-function mspp_money($value): string { return number_format((float)$value,0,',','.'); }
+function mspp_money($value): string {
+    $amount = round((float)$value, 2);
+    return number_format($amount, floor($amount) === $amount ? 0 : 2, ',', '.');
+}
 function mspp_redirect(string $year): void { header('Location: master_spp.php?tahun='.urlencode($year));exit; }
 function mspp_read_year(mysqli $db, string $label): array {
     $stmt = $db->prepare('SELECT mst.id,mst.status,mst.published_at,mst.closed_at,ta.id tahun_ajaran_id,ta.label,
@@ -44,6 +46,30 @@ try {
 }
 master_year_check($selectedYear, 'master_spp.php', 'SPP', $_SESSION['csrf_master_spp']);
 $master=mspp_read_year($koneksi,$selectedYear);$masterId=(int)$master['id'];
+if (!$isPost && array_key_exists('tarif_siswa', $_GET)) {
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: private, no-store');
+    session_write_close();
+    try {
+        if (($_GET['unit_tarif'] ?? null) !== (string)unit_active_id()) {
+            throw new DomainException('Unit formulir sudah berubah. Muat ulang Master SPP.');
+        }
+        $id = filter_var($_GET['tarif_siswa'], FILTER_VALIDATE_INT, ['options'=>['min_range'=>1], 'flags'=>FILTER_REQUIRE_SCALAR]);
+        $student = $id ? hp_one($koneksi, 'SELECT NO_INDUK FROM siswa WHERE id=?', [$id]) : null;
+        if (!$masterId || !$student || !sct_ready($koneksi)) throw new DomainException('Tarif siswa tidak tersedia pada tahun atau unit ini.');
+        $GLOBALS['lb_read_projection'][$koneksi->thread_id] = true;
+        lb_master_read($koneksi, $selectedYear, 'spp', [(string)$student['NO_INDUK']]);
+        $context = sct_context_for_student($koneksi, $masterId, $id);
+        echo json_encode(['ok'=>true, 'context'=>$context, 'rate_version'=>spp_master_rate_version($master, spp_master_rates($koneksi,$masterId))], JSON_THROW_ON_ERROR);
+    } catch (RuntimeException $e) {
+        http_response_code($e instanceof mysqli_sql_exception ? 500 : 409);
+        echo json_encode(['ok'=>false, 'message'=>$e instanceof mysqli_sql_exception?'Rincian tarif belum dapat dibuka.':$e->getMessage()], JSON_THROW_ON_ERROR);
+    } catch (DomainException $e) {
+        http_response_code(422);
+        echo json_encode(['ok'=>false, 'message'=>$e->getMessage()], JSON_THROW_ON_ERROR);
+    }
+    exit;
+}
 $flash=$_SESSION['flash']??null;unset($_SESSION['flash']);
 $studentTariffRequest=$isPost&&is_string($_POST['aksi']??null)&&in_array($_POST['aksi'],['simpan_tarif_siswa','reset_tarif_siswa'],true);
 
@@ -52,22 +78,19 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
         if(!is_string($_POST['csrf_token']??null)||!hash_equals($_SESSION['csrf_master_spp'],$_POST['csrf_token']))throw new RuntimeException('Permintaan tidak valid atau sesi telah kedaluwarsa.');
         $action=$_POST['aksi']??'';if(!is_string($action))throw new RuntimeException('Aksi Master SPP tidak valid.');
         $guarded=in_array($action,['simpan_tarif','ubah_tarif_terbit','terbitkan'],true);
-        $oldRates=spp_master_rates($koneksi,$masterId);$newRates=$oldRates;
         if($guarded){
+            $oldRates=spp_master_rates($koneksi,$masterId);$newRates=$oldRates;
             if(!is_string($_POST['expected_rate_version']??null))throw new RuntimeException('Versi tarif tidak valid. Muat ulang halaman.');
             if($action==='terbitkan'){
-                $selected=$_POST['selected_students']??[];$starts=$_POST['start_month']??[];
-                if(!is_array($selected)||!is_array($starts)||count($selected)>10000)throw new RuntimeException('Pilihan siswa tidak valid.');
-                foreach($selected as $nis)if(!is_string($nis)||$nis==='')throw new RuntimeException('Pilihan siswa tidak valid.');
-                foreach($starts as $month)if(!is_string($month)||!preg_match('/^(0[1-9]|1[0-2])$/D',$month))throw new RuntimeException('Bulan mulai tagihan tidak valid.');
-                $_SESSION['spp_publish_inputs'][unit_active_id().'|'.$selectedYear]=['students'=>$selected,'starts'=>$starts];
+                $publicationInputs=spp_publish_selection($_POST);
+                $_SESSION['spp_publish_inputs'][unit_active_id().'|'.$selectedYear]=$publicationInputs;
             }
             if($action==='simpan_tarif'&&!spp_master_rates_editable($master))throw new RuntimeException('Tarif terkunci. Gunakan Edit Tarif untuk koreksi tarif terbit.');
             if($action==='ubah_tarif_terbit'&&$master['status']!=='published')throw new RuntimeException('Buka kembali tahun sebelum mengoreksi tarif terbit.');
             if($action==='terbitkan'&&$master['status']==='closed')throw new RuntimeException('Tahun SPP sudah ditutup.');
             if($action!=='terbitkan'){
                 $amounts=$_POST['jumlah']??[];if(!is_array($amounts))throw new RuntimeException('Tarif tidak valid.');
-                [$first,$last]=unit_level_bounds();foreach(range($first+1,$last) as $level){$raw=$amounts[$level]??0;if(!is_scalar($raw))throw new RuntimeException('Tarif tidak valid.');$newRates[$level]=student_amount($raw);if($newRates[$level]<=0)throw new RuntimeException('Lengkapi tarif positif kelas '.$level.'.');}
+                [$first,$last]=unit_level_bounds();foreach(range($first+1,$last) as $level){$raw=$amounts[$level]??'0';if(!is_string($raw)&&!is_int($raw))throw new RuntimeException('Tarif tidak valid.');$newRates[$level]=(float)sct_amount((string)$raw);if($newRates[$level]<=0)throw new RuntimeException('Lengkapi tarif positif kelas '.$level.'.');}
             }else{
                 [$firstLevel]=unit_level_bounds();
                 foreach($oldRates as $level=>$amount){
@@ -85,6 +108,10 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
         $koneksi->begin_transaction();
         $master=spp_master_ensure_year($koneksi,$selectedYear,true);$masterId=(int)$master['id'];
         if($guarded){$master=spp_master_state($koneksi,$masterId,true);spp_assert_rate_version((string)$_POST['expected_rate_version'],$master,spp_master_rates($koneksi,$masterId,true));}
+        if (in_array($action,['tutup','buka'],true) && array_key_exists('expected_rate_version',$_POST)) {
+            if (!is_string($_POST['expected_rate_version'])) throw new DomainException('Versi tahun SPP tidak valid. Muat ulang halaman.');
+            spp_assert_rate_version($_POST['expected_rate_version'],spp_master_state($koneksi,$masterId,true),spp_master_rates($koneksi,$masterId,true));
+        }
         if($studentTariffRequest){
             if(!is_string($_POST['expected_rate_version']??null))throw new DomainException('Versi tahun SPP tidak valid. Muat ulang halaman.');
             spp_assert_rate_version($_POST['expected_rate_version'],spp_master_state($koneksi,$masterId,true),spp_master_rates($koneksi,$masterId,true));
@@ -102,17 +129,17 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
             $publication=$selectedYear===du_next_year()?spa_complete_year($koneksi,$masterId):null;
             $_SESSION['flash']=['type'=>'success','msg'=>$publication?'Tarif tersimpan dan tagihan SPP–Komite dilengkapi untuk '.$publication['students'].' siswa.':'Tarif dasar SPP tersimpan.'];
         }elseif($action==='terbitkan'){
-            $students=is_array($_POST['selected_students']??null)?array_values(array_unique(array_filter(array_map('strval',$_POST['selected_students'])))):[];
-            $priorDebt=report_prior_debt_summary($koneksi,$selectedYear,$students);
-            if($priorDebt['has_debt']&&($_POST['confirm_previous_debt']??'0')!=='1'){
-                $koneksi->rollback();spp_rate_confirmation_screen($_POST,$oldRates,$oldRates,'tunggakan');
+            $students=$publicationInputs['students'];
+            if (($_POST['confirm_previous_debt'] ?? '0') !== '1') {
+                require_once 'includes/reports.php';
+                if (report_prior_debt_summary($koneksi,$selectedYear,$students)['has_debt']) {
+                    $koneksi->rollback();spp_rate_confirmation_screen($_POST,$oldRates,$oldRates,'tunggakan');
+                }
             }
-            $starts=is_array($_POST['start_month']??null)?$_POST['start_month']:[];
-            $result=spp_publish_students($koneksi,$masterId,$students,$starts);
+            $result=spp_publish_students($koneksi,$masterId,$students,$publicationInputs['starts']);
             $message=$result['created'].' tagihan SPP baru diterbitkan; '.$result['existing'].' tagihan existing dipertahankan; '.($result['legacy_covered']??0).' periode dengan keputusan Legacy dipertahankan. Kredit pembayaran lama diperhitungkan pada bulannya.';
-            if($result['existing'])$message.=' '.$result['existing'].' tagihan sudah tersedia.';
             if($result['ineligible'])$message.=' '.count($result['ineligible']).' siswa dilewati karena penempatannya belum valid.';
-            $_SESSION['flash']=['type'=>'success','msg'=>$message];
+            $_SESSION['flash']=['type'=>$result['ineligible']?'warning':'success','msg'=>$message];
         }elseif($action==='tutup'){
             if($master['status']!=='published')throw new RuntimeException('Hanya tahun SPP berstatus Terbit yang dapat ditutup.');
             $stmt=$koneksi->prepare("UPDATE master_spp_tahun SET status='closed',closed_at=NOW() WHERE id=?");$stmt->bind_param('i',$masterId);$stmt->execute();$stmt->close();
@@ -139,26 +166,27 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
 }
 
 if(($_SERVER['REQUEST_METHOD']??'')==='GET')$GLOBALS['lb_read_projection'][$koneksi->thread_id]=true;
-if((string)($_GET['cancel_tarif']??'')==='1')unset($_SESSION['spp_rate_inputs'][unit_active_id().'|'.$selectedYear]);
+if(($_GET['cancel_tarif']??'')==='1')unset($_SESSION['spp_rate_inputs'][unit_active_id().'|'.$selectedYear]);
 $publishDraft=$_SESSION['spp_publish_inputs'][unit_active_id().'|'.$selectedYear]??['students'=>[],'starts'=>[]];unset($_SESSION['spp_publish_inputs'][unit_active_id().'|'.$selectedYear]);
 $rateDraft=$_SESSION['spp_rate_inputs'][unit_active_id().'|'.$selectedYear]??null;unset($_SESSION['spp_rate_inputs'][unit_active_id().'|'.$selectedYear]);
 require_once __DIR__.'/includes/read_session.php';read_session_release();
-$master=mspp_read_year($koneksi,$selectedYear);$masterId=(int)$master['id'];$rates=spp_master_rates($koneksi,$masterId);[$firstLevel,$lastLevel]=unit_level_bounds();
+$rates=spp_master_rates($koneksi,$masterId);[$firstLevel,$lastLevel]=unit_level_bounds();
 $ratesEditable=spp_master_rates_editable($master);$rateVersion=spp_master_rate_version($master,$rates);
-$rateEditing=$master['status']==='published'&&((string)($_GET['edit_tarif']??'')==='1'||($rateDraft['action']??'')==='ubah_tarif_terbit');
+$rateEditing=$master['status']==='published'&&(($_GET['edit_tarif']??'')==='1'||($rateDraft['action']??'')==='ubah_tarif_terbit');
 $rateValues=$rateDraft&&in_array($rateDraft['action'],['simpan_tarif','ubah_tarif_terbit'],true)?$rateDraft['rates']:$rates;
 $years=[];$currentStart=(int)substr(du_current_academic_year(),0,4);for($offset=-2;$offset<=3;$offset++){$start=$currentStart+$offset;$label=$start.'/'.($start+1);$years[$label]=$label;}$res=$koneksi->query('SELECT label FROM tahun_ajaran ORDER BY label DESC');while($r=$res->fetch_assoc())$years[$r['label']]=$r['label'];krsort($years);
 $rosterEvidence=[];$students=array_values(spa_roster($koneksi,$selectedYear,$rosterEvidence));
-$tariffBills=sct_master_read_bills($koneksi,$masterId);
+$tariffBills=$masterId ? sct_master_read_bills($koneksi,$masterId) : [];
 lb_master_read($koneksi,$selectedYear,'spp',array_merge(array_column($students,'no_induk'),array_keys($tariffBills)));
-$studentTariffs=[];$studentTariffReady=sct_ready($koneksi)&&$masterId>0;
-if($studentTariffReady){
-    $tariffCoverage=$rosterEvidence['spp'];
-    foreach($students as $student){
-        $studentTariffs[(int)$student['student_id']]=sct_context($koneksi,$master,$student,$rates,$tariffBills,$tariffCoverage);
-    }
-}
+$studentTariffReady=$masterId>0&&$students&&sct_ready($koneksi);
+if ($students) lop_preview_tariffs($koneksi);
+$tariffCoverage=$rosterEvidence['spp']??['coverage'=>[]];
+$periods=spp_academic_periods($selectedYear);
+$periodLabels=array_column($periods,'label','bulan');
+$advanceYear=$selectedYear===du_next_year();
+$selectedDraft=array_fill_keys($publishDraft['students'],true);
 $rombelChoices=[];foreach($students as $student)$rombelChoices[(string)$student['kelas_rombel_snapshot']]=(string)$student['kelas_rombel_snapshot'];
+ksort($rombelChoices);
 filter_register('rombel_filter',$_GET['rombel_filter']??null,$rombelChoices);filter_output_start();
 $stats=['bills'=>0,'paid_bills'=>0,'unpaid_bills'=>0];$legacyPaidBills=0;
 foreach($tariffBills as $monthlyBills)foreach($monthlyBills as $b){
@@ -207,7 +235,7 @@ $yearStart = (int)substr($selectedYear, 0, 4);
   </div>
   <?php if ($flash): ?><div class="alert alert-<?= mspp_e($flash['type']) ?>" id="flash-msg"><?= mspp_e($flash['msg']) ?></div><?php endif; ?>
   <script>window.priorDebtForms=[{id:'spp-publish-form',scope:'selected',csrf:<?= json_encode($_SESSION['csrf_prior_debt']) ?>}];</script>
-  <script src="assets/js/prior-debt-warning.js?v=1.0"></script>
+  <script src="assets/js/prior-debt-warning.js?v=<?= filemtime(__DIR__ . '/assets/js/prior-debt-warning.js') ?>"></script>
   <?php include 'includes/prior_debt_modal.php'; include 'includes/spp_warning_modal.php'; ?>
   <div class="spp-workspace-content">
     <header class="spp-page-heading">
@@ -241,7 +269,7 @@ $yearStart = (int)substr($selectedYear, 0, 4);
             <input type="hidden" name="csrf_token" value="<?= mspp_e($_SESSION['csrf_master_spp']) ?>"><input type="hidden" name="aksi" value="<?= $master['status']==='published'?'ubah_tarif_terbit':'simpan_tarif' ?>"><input type="hidden" name="expected_rate_version" value="<?= mspp_e($rateVersion) ?>"><input type="hidden" name="confirm_rate_change" value="0"><input type="hidden" name="tahun_ajaran" value="<?= mspp_e($selectedYear) ?>">
             <div class="spp-rate-grid">
               <?php for ($i = $firstLevel+1; $i <= $lastLevel; $i++): ?>
-              <label class="field-row spp-grade-rate"><span class="spp-grade-roman" aria-hidden="true"><?= master_workspace_roman($i) ?></span><span class="field-label">Kelas <?= $i ?></span><input class="field-input rupiah-input" name="jumlah[<?= $i ?>]" inputmode="numeric" data-original="<?= mspp_e($rates[$i]) ?>" data-level="<?= $i ?>" value="<?= $rateValues[$i] > 0 ? mspp_money($rateValues[$i]) : '' ?>" placeholder="Rp 0" required <?= (!$ratesEditable&&!$rateEditing) ? 'disabled' : '' ?>></label>
+              <label class="field-row spp-grade-rate"><span class="spp-grade-roman" aria-hidden="true"><?= master_workspace_roman($i) ?></span><span class="field-label">Kelas <?= $i ?></span><input class="field-input rupiah-input" name="jumlah[<?= $i ?>]" inputmode="decimal" data-original="<?= mspp_e($rates[$i]) ?>" data-level="<?= $i ?>" value="<?= $rateValues[$i] > 0 ? mspp_money($rateValues[$i]) : '' ?>" placeholder="Rp 0" required <?= (!$ratesEditable&&!$rateEditing) ? 'disabled' : '' ?>></label>
               <?php endfor; ?>
             </div>
             <div class="action-bar spp-rate-actions">
@@ -259,24 +287,38 @@ $yearStart = (int)substr($selectedYear, 0, 4);
           <h2 class="spp-sr-only">Pilih Siswa dan Terbitkan</h2>
           <div class="promotion-filter-bar">
             <div class="search-box"><span class="search-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-4.2-4.2"/></svg></span><input type="search" id="spp-student-search" placeholder="Cari nama, NIS, atau rombel..." aria-label="Cari siswa"></div>
-            <select class="field-input field-select" id="spp-rombel-filter" name="rombel_filter" aria-label="Rombel" size="1" data-filter-multiple data-filter-persist><option value="">Semua rombel</option><?php $rombel=[];foreach($students as $s)$rombel[$s['kelas_rombel_snapshot']]=$s['kelas_rombel_snapshot'];ksort($rombel);foreach($rombel as $r): ?><option value="<?= mspp_e($r) ?>"><?= mspp_e($r) ?></option><?php endforeach; ?></select>
+            <select class="field-input field-select" id="spp-rombel-filter" name="rombel_filter" aria-label="Rombel" size="1" data-filter-multiple data-filter-persist><option value="">Semua rombel</option><?php foreach($rombelChoices as $r): ?><option value="<?= mspp_e($r) ?>"><?= mspp_e($r) ?></option><?php endforeach; ?></select>
           </div>
 
           <form method="post" id="spp-publish-form" data-first-publication="<?= $master['status']==='draft'?'true':'false' ?>">
-            <input type="hidden" name="csrf_token" value="<?= mspp_e($_SESSION['csrf_master_spp']) ?>"><input type="hidden" name="aksi" value="terbitkan"><input type="hidden" name="expected_rate_version" value="<?= mspp_e($rateVersion) ?>"><input type="hidden" name="confirm_spp_publish" value="0"><input type="hidden" name="tahun_ajaran" value="<?= mspp_e($selectedYear) ?>">
+            <input type="hidden" name="csrf_token" value="<?= mspp_e($_SESSION['csrf_master_spp']) ?>"><input type="hidden" name="aksi" value="terbitkan"><input type="hidden" name="expected_rate_version" value="<?= mspp_e($rateVersion) ?>"><input type="hidden" name="confirm_spp_publish" value="0"><input type="hidden" name="tahun_ajaran" value="<?= mspp_e($selectedYear) ?>"><input type="hidden" name="spp_selection_mode" value="legacy">
             <div class="promotion-selection-toolbar"><div><strong id="spp-visible-count"><?= count($students) ?> siswa</strong><span id="spp-selected-count">0 siswa dipilih</span></div><div><button class="btn btn-ghost" type="button" id="spp-select-visible"><?= master_workspace_icon('check') ?>Pilih yang Ditampilkan</button><button class="btn btn-ghost" type="button" id="spp-clear-selection"><?= master_workspace_icon('reset') ?>Kosongkan</button></div></div>
             <div class="spp-students-table-wrap">
               <div class="promotion-student-list" id="spp-student-list" tabindex="0" aria-label="Daftar siswa untuk penerbitan SPP">
               <div class="spp-students-table-head" aria-hidden="true"><span></span><span>Nama Siswa</span><span>NIS</span><span>Rombel</span><span>Kelas</span><span>Tarif Efektif</span><span>Mulai Tagihan</span><span>Status</span></div>
-              <?php foreach ($students as $idx => $s): $level=(int)$s['kelas'];$draftMonth=$publishDraft['starts'][$s['no_induk']]??null;$startMonth=is_string($draftMonth)&&preg_match('/^(0[1-9]|1[0-2])$/D',$draftMonth)?$draftMonth:$s['komite_mulai_bulan'];$net=spp_net_tariff(lop_tariff($koneksi,(string)$s['no_induk'],$selectedYear)??(float)$rates[$level],(float)$s['potongan_spp_nominal']);foreach($studentTariffs[(int)$s['student_id']]['periods']??[] as $tariffPeriod)if($tariffPeriod['month']===$startMonth){$net['net']=$tariffPeriod['rate'];break;}$search=strtolower($s['NAMA'].' '.$s['no_induk'].' '.$s['kelas_rombel_snapshot']);$initials='';foreach(array_slice(preg_split('/\s+/u',trim((string)$s['NAMA'])),0,2) as $part)$initials.=mb_substr($part,0,1,'UTF-8'); ?>
-                <article class="promotion-student-row spp-publish-row" data-student-id="<?= (int)$s['student_id'] ?>" data-search="<?= mspp_e($search) ?>" data-rombel="<?= mspp_e($s['kelas_rombel_snapshot']) ?>">
-                  <label class="promotion-student-check"><input type="checkbox" name="selected_students[]" value="<?= mspp_e($s['no_induk']) ?>" <?= in_array((string)$s['no_induk'],$publishDraft['students'],true)?'checked':'' ?> aria-label="Pilih <?= mspp_e($s['NAMA']) ?>"><span></span></label>
+              <?php foreach ($students as $s):
+                  $level=(int)$s['kelas'];
+                  $nis=(string)$s['no_induk'];
+                  $draftMonth=$publishDraft['starts'][$nis]??null;
+                  $startMonth=!$advanceYear && isset($periodLabels[$draftMonth]) ? $draftMonth : $s['komite_mulai_bulan'];
+                  $publishable=$master['status']!=='closed' && (int)$s['is_active']===1 && !(int)$s['legacy_pending'] && empty($s['issue_reason']);
+                  $monthlyRates=$studentTariffReady?sct_period_details($koneksi,$selectedYear,$s,$rates,$tariffBills,$tariffCoverage,true):[];
+                  [$effective,$badgeCode]=$monthlyRates[$startMonth]??[spp_net_tariff(lop_tariff($koneksi,$nis,$selectedYear)??(float)($rates[$level]??0),(float)$s['potongan_spp_nominal'])['net'],0];
+                  $varies=count(array_unique(array_column($monthlyRates,0)))>1;
+                  $monthData=$varies || count(array_unique(array_column($monthlyRates,1)))>1
+                      ? json_encode($monthlyRates,JSON_THROW_ON_ERROR) : null;
+                  $rateBadge=match($badgeCode){2=>'Tagihan dipertahankan',1=>'Tarif Khusus',default=>$varies?'Tarif Bervariasi':''};
+                  $search=mb_strtolower($s['NAMA'].' '.$nis.' '.$s['kelas_rombel_snapshot'],'UTF-8');
+                  $initials='';foreach(array_slice(preg_split('/\s+/u',trim((string)$s['NAMA'])),0,2) as $part)$initials.=mb_substr($part,0,1,'UTF-8');
+              ?>
+                <article class="promotion-student-row spp-publish-row" data-student-id="<?= (int)$s['student_id'] ?>" data-search="<?= mspp_e($search) ?>" data-rombel="<?= mspp_e($s['kelas_rombel_snapshot']) ?>"<?= $monthData?' data-monthly-rates="'.mspp_e($monthData).'"':'' ?>>
+                  <label class="promotion-student-check"><input type="checkbox" name="selected_students[]" value="<?= mspp_e($nis) ?>" <?= !$publishable?'disabled':(isset($selectedDraft[$nis])?'checked':'') ?> aria-label="Pilih <?= mspp_e($s['NAMA']) ?>"><span></span></label>
                   <div class="promotion-student-identity"><span class="spp-student-avatar" aria-hidden="true"><?= mspp_e(mb_strtoupper($initials,'UTF-8')) ?></span><div><strong><?= mspp_e($s['NAMA']) ?></strong><small>Potongan Rp <?= mspp_money($s['potongan_spp_nominal']) ?></small><?php if (!(int)$s['is_active']): ?><small>Siswa diarsipkan</small><?php endif; ?></div></div>
                   <span class="spp-student-nis" data-label="NIS"><?= mspp_e($s['no_induk']) ?></span>
                   <span class="spp-student-rombel" data-label="Rombel"><?= mspp_e($s['kelas_rombel_snapshot']) ?></span>
                   <span class="kelas-badge" data-label="Kelas">Kelas <?= $level ?></span>
-                  <div class="spp-rate-preview"><span>Tarif efektif</span><div class="sct-rate-line"><strong data-student-rate>Rp <?= mspp_money($net['net']) ?></strong><?php if($studentTariffReady): ?><button class="sct-edit-button" type="button" data-edit-student-tariff="<?= (int)$s['student_id'] ?>" <?= $master['status']==='closed'?'disabled title="Buka kembali tahun untuk mengedit tarif"':'title="Edit Tarif"' ?> aria-label="Edit tarif <?= mspp_e($s['NAMA'].' · NIS '.$s['no_induk']) ?>"><?= master_workspace_icon('edit') ?></button><?php endif; ?></div><small class="sct-rate-badge" data-student-rate-badge hidden></small></div>
-                  <label class="promotion-target-field"><span class="spp-start-caption">Mulai tagihan</span><select class="field-input field-select" name="start_month[<?= mspp_e($s['no_induk']) ?>]" aria-label="Mulai tagihan <?= mspp_e($s['NAMA']) ?>"><?php foreach (spp_academic_periods($selectedYear) as $p): ?><option value="<?= $p['bulan'] ?>" <?= $p['bulan'] === $startMonth ? 'selected' : '' ?>><?= mspp_e($p['label']) ?></option><?php endforeach; ?></select></label>
+                  <div class="spp-rate-preview"><span>Tarif efektif</span><div class="sct-rate-line"><strong data-student-rate>Rp <?= mspp_money($effective) ?></strong><?php if($studentTariffReady): ?><button class="sct-edit-button" type="button" data-edit-student-tariff="<?= (int)$s['student_id'] ?>" <?= $master['status']==='closed'?'disabled title="Buka kembali tahun untuk mengedit tarif"':'title="Edit Tarif"' ?> aria-label="Edit tarif <?= mspp_e($s['NAMA'].' · NIS '.$s['no_induk']) ?>"><?= master_workspace_icon('edit') ?></button><?php endif; ?></div><small class="sct-rate-badge" data-student-rate-badge <?= $rateBadge===''?'hidden':'' ?>><?= mspp_e($rateBadge) ?></small></div>
+                  <label class="promotion-target-field"><span class="spp-start-caption">Mulai tagihan</span><?php if ($advanceYear): ?><span class="spp-start-fixed" data-start-month="<?= mspp_e($startMonth) ?>"><?= mspp_e($periodLabels[$startMonth]) ?></span><?php else: ?><select class="field-input field-select" name="start_month[<?= mspp_e($nis) ?>]" data-native-select aria-label="Mulai tagihan <?= mspp_e($s['NAMA']) ?>" <?= !$publishable||$master['status']==='closed'?'disabled':'' ?>><?php foreach ($periods as $p): ?><option value="<?= $p['bulan'] ?>" <?= $p['bulan'] === $startMonth ? 'selected' : '' ?>><?= mspp_e($p['label']) ?></option><?php endforeach; ?></select><?php endif; ?></label>
                   <span data-student-bill-status class="master-status <?= (int)$s['bill_count'] > 0 ? 'is-active' : 'is-inactive' ?>"><?= (int)$s['bill_count'] > 0 ? number_format((int)$s['bill_count']).' bulan'.((int)$s['covered_count']>0?' · Tercakup PSB':((int)$s['waived_count']>0?' · Potongan Penuh':((int)$s['cancelled_count']===(int)$s['bill_count']?' · Dibatalkan':' · Lihat rincian tagihan'))) : 'Belum terbit' ?></span>
                 </article>
               <?php endforeach; ?>
@@ -284,7 +326,8 @@ $yearStart = (int)substr($selectedYear, 0, 4);
               </div>
             </div>
             <p class="spp-info-note spp-search-empty" id="spp-search-empty" hidden>Tidak ada siswa yang cocok dengan pencarian atau rombel.</p>
-            <div class="promotion-submit-bar"><span class="spp-workspace-icon"><?= master_workspace_icon('check') ?></span><div><strong id="spp-submit-summary">Belum ada siswa dipilih</strong><span>Penerbitan tidak akan membuat tagihan ganda.</span></div><?php if ($master['status'] !== 'closed' && $students): ?><button class="btn btn-primary" id="spp-submit-button" type="submit" disabled><?= master_workspace_icon('send') ?>Terbitkan SPP</button><?php elseif ($master['status'] === 'closed'): ?><span class="recap-status is-unpaid">Tahun SPP ditutup</span><?php endif; ?></div>
+            <div class="promotion-submit-bar"><span class="spp-workspace-icon"><?= master_workspace_icon('check') ?></span><div><strong id="spp-submit-summary">Belum ada siswa dipilih</strong><span>Penerbitan tidak akan membuat tagihan ganda.</span></div><?php if ($master['status'] !== 'closed' && $students): ?><button class="btn btn-primary" id="spp-submit-button" type="submit"><?= master_workspace_icon('send') ?>Terbitkan SPP</button><?php elseif ($master['status'] === 'closed'): ?><span class="recap-status is-unpaid">Tahun SPP ditutup</span><?php endif; ?></div>
+            <input type="hidden" name="spp_selection_complete" value="1">
           </form>
         </section>
       </section>
@@ -292,8 +335,8 @@ $yearStart = (int)substr($selectedYear, 0, 4);
         <section class="main-card master-modern-card spp-side-card"><div class="spp-side-heading"><div><h2>Tarif Dasar per Tingkat</h2></div></div><dl class="spp-rate-list"><?php for ($i=$firstLevel+1;$i<=$lastLevel;$i++): ?><div><dt>Kelas <?= $i ?></dt><dd>Rp <?= mspp_money($rates[$i]) ?></dd></div><?php endfor; ?></dl><a href="#spp-rate-panel" class="spp-side-link" data-spp-tab="rates">Lihat Pengaturan Tarif <span aria-hidden="true">&rarr;</span></a></section>
         <section class="spp-year-actions" aria-label="Tindakan tahun SPP">
           <div class="action-bar">
-            <?php if ($master['status'] !== 'closed'): ?><form data-sct-close-year <?= $master['status']==='published'?'':'hidden' ?> method="post" data-dialog-confirm="Tutup tahun SPP ini?"><input type="hidden" name="csrf_token" value="<?= mspp_e($_SESSION['csrf_master_spp']) ?>"><input type="hidden" name="aksi" value="tutup"><input type="hidden" name="tahun_ajaran" value="<?= mspp_e($selectedYear) ?>"><button class="btn btn-warning" type="submit"><?= master_workspace_icon('lock') ?>Tutup Tahun</button></form>
-            <?php elseif ($master['status'] === 'closed'): ?><form method="post"><input type="hidden" name="csrf_token" value="<?= mspp_e($_SESSION['csrf_master_spp']) ?>"><input type="hidden" name="aksi" value="buka"><input type="hidden" name="tahun_ajaran" value="<?= mspp_e($selectedYear) ?>"><button class="btn btn-primary" type="submit"><?= master_workspace_icon('reset') ?>Buka Kembali</button></form><?php endif; ?>
+            <?php if ($master['status'] !== 'closed'): ?><form data-sct-close-year <?= $master['status']==='published'?'':'hidden' ?> method="post" data-dialog-confirm="Tutup tahun SPP ini?"><input type="hidden" name="csrf_token" value="<?= mspp_e($_SESSION['csrf_master_spp']) ?>"><input type="hidden" name="aksi" value="tutup"><input type="hidden" name="expected_rate_version" value="<?= mspp_e($rateVersion) ?>"><input type="hidden" name="tahun_ajaran" value="<?= mspp_e($selectedYear) ?>"><button class="btn btn-warning" type="submit"><?= master_workspace_icon('lock') ?>Tutup Tahun</button></form>
+            <?php elseif ($master['status'] === 'closed'): ?><form method="post"><input type="hidden" name="csrf_token" value="<?= mspp_e($_SESSION['csrf_master_spp']) ?>"><input type="hidden" name="aksi" value="buka"><input type="hidden" name="expected_rate_version" value="<?= mspp_e($rateVersion) ?>"><input type="hidden" name="tahun_ajaran" value="<?= mspp_e($selectedYear) ?>"><button class="btn btn-primary" type="submit"><?= master_workspace_icon('reset') ?>Buka Kembali</button></form><?php endif; ?>
           </div>
         </section>
       </aside>
@@ -306,7 +349,7 @@ $yearStart = (int)substr($selectedYear, 0, 4);
   <form id="student-tariff-form" method="post" action="master_spp.php">
     <input type="hidden" name="_operational_unit" value="<?= unit_active_id() ?>"><input type="hidden" name="csrf_token" value="<?= mspp_e($_SESSION['csrf_master_spp']) ?>"><input type="hidden" name="aksi" value="simpan_tarif_siswa"><input type="hidden" name="tahun_ajaran" value="<?= mspp_e($selectedYear) ?>"><input type="hidden" name="student_id"><input type="hidden" name="expected_student_version"><input type="hidden" name="expected_rate_version" value="<?= mspp_e($rateVersion) ?>">
     <div class="sct-body"><div class="sct-student"><strong id="sct-student-name"></strong><span id="sct-student-detail"></span></div>
-      <div class="sct-fields"><label class="field-row"><span class="field-label">Tarif akhir per bulan (Rp)</span><input class="field-input" name="nominal_akhir" inputmode="decimal" required aria-describedby="sct-amount-help"></label><label class="field-row"><span class="field-label">Mulai berlaku</span><select class="field-input" name="start_period"><?php foreach(spp_academic_periods($selectedYear) as $p): ?><option value="<?= $p['tahun'].'-'.$p['bulan'] ?>"><?= mspp_e($p['label']) ?></option><?php endforeach; ?></select></label><small id="sct-amount-help">Nominal akhir, tanpa potongan tambahan. Isi 0 untuk bebas SPP.</small></div>
+      <div class="sct-fields"><label class="field-row"><span class="field-label">Tarif akhir per bulan (Rp)</span><input class="field-input" name="nominal_akhir" inputmode="decimal" required aria-describedby="sct-amount-help"></label><label class="field-row"><span class="field-label">Mulai berlaku</span><select class="field-input" name="start_period"><?php foreach($periods as $p): ?><option value="<?= $p['tahun'].'-'.$p['bulan'] ?>"><?= mspp_e($p['label']) ?></option><?php endforeach; ?></select></label><small id="sct-amount-help">Nominal akhir, tanpa potongan tambahan. Isi 0 untuk bebas SPP.</small></div>
       <p class="sct-notice">Berlaku sampai Juni <?= mspp_e(substr($selectedYear,5)) ?>. Tagihan yang memiliki pembayaran/kredit atau status terlindungi tetap dipertahankan.</p>
       <div class="sct-preview-head"><h3>Pratinjau perubahan</h3><span id="sct-preview-summary" aria-live="polite"></span></div>
       <div class="sct-preview-wrap"><table class="sct-preview"><thead><tr><th>Bulan</th><th>Saat ini</th><th>Sesudah</th><th>Keterangan</th></tr></thead><tbody id="sct-preview-body"></tbody></table></div>
@@ -314,7 +357,6 @@ $yearStart = (int)substr($selectedYear, 0, 4);
     </div><footer class="sct-actions"><button class="btn btn-ghost" type="button" id="sct-reset">Gunakan Tarif Bawaan</button><div><button class="btn btn-ghost" type="button" data-sct-close>Batal</button><button class="btn btn-primary" type="submit" id="sct-save">Terapkan Tarif</button></div></footer>
   </form>
 </dialog>
-<script id="student-tariff-data" type="application/json"><?= json_encode($studentTariffs,JSON_HEX_TAG|JSON_HEX_AMP|JSON_HEX_APOS|JSON_HEX_QUOT|JSON_THROW_ON_ERROR) ?></script>
 <script src="assets/js/student_spp_tariff.js?v=<?= filemtime(__DIR__.'/assets/js/student_spp_tariff.js') ?>"></script>
 <?php endif; ?>
 <script src="assets/js/date_format.js?v=<?= filemtime(__DIR__ . '/assets/js/date_format.js') ?>"></script>

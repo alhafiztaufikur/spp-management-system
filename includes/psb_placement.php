@@ -1,6 +1,56 @@
 <?php
 require_once __DIR__.'/kelas.php';
 require_once __DIR__.'/student_class_transition.php';
+require_once __DIR__.'/student_out.php';
+
+/** Legacy activation could store PSB as a nonacademic placement for the selected year. */
+function psb_placement_legacy_row(mysqli $db, string $nis, string $year, int $unit): ?array {
+    $legacyPlacement = null;
+    $placements = hp_rows($db, "SELECT p.*, y.label AS academic_year, y.status AS year_status
+        FROM siswa_tahun_ajaran p JOIN tahun_ajaran y ON y.id=p.tahun_ajaran_id AND y.unit_id=p.unit_id
+        WHERE p.unit_id=? AND p.no_induk=? AND (p.status IN ('aktif','lulus') OR y.label=?) FOR UPDATE", [$unit,$nis,$year]);
+    foreach ($placements as $placement) {
+        $isPsb = in_array((string)$placement['kelas'], ['0','PSB'], true);
+        if ($placement['status'] === 'lulus' || ($placement['status'] === 'aktif' && !$isPsb)) {
+            throw new RuntimeException('Siswa sudah memiliki penempatan akademik aktif atau riwayat kelulusan. Periksa riwayat kelas sebelum penempatan PSB.');
+        }
+        if (!$isPsb || $placement['status'] === 'dibatalkan') continue;
+        if ($placement['academic_year'] > $year) {
+            throw new RuntimeException('Penempatan PSB tercatat untuk TA '.$placement['academic_year'].'.');
+        }
+        if ($placement['academic_year'] === $year) $legacyPlacement = $placement;
+    }
+    if ($legacyPlacement && ($legacyPlacement['year_status'] === 'closed' || hp_one($db,
+        'SELECT 1 WHERE EXISTS(SELECT 1 FROM tagihan_spp WHERE penempatan_id=?)
+            OR EXISTS(SELECT 1 FROM tagihan_komite WHERE penempatan_id=?)
+            OR EXISTS(SELECT 1 FROM tagihan_daftar_ulang WHERE penempatan_id=?)',
+        array_fill(0, 3, $legacyPlacement['id'])))) {
+        throw new RuntimeException('Penempatan PSB sudah memiliki tagihan atau berada di tahun yang ditutup. Periksa riwayat sebelum memindahkan siswa.');
+    }
+    return $legacyPlacement;
+}
+
+function psb_restore_corrected_komite(mysqli $db, array $student, int $placementId, string $rombel): array {
+    $correction = hp_one($db, "SELECT before_data FROM siswa_audit_log
+        WHERE siswa_id=? AND aksi='update'
+          AND JSON_UNQUOTE(JSON_EXTRACT(after_data,'$.action'))='koreksi_pendaftaran_psb'
+          AND JSON_CONTAINS(JSON_EXTRACT(after_data,'$.cancelled_placement_ids'), CAST(? AS JSON))
+        ORDER BY id DESC LIMIT 1", [(int)$student['id'], $placementId]);
+    $before = json_decode($correction['before_data'] ?? '{}', true);
+    $restored = [];
+    foreach ($before['bills']['tagihan_komite'] ?? [] as $previous) {
+        if ((int)$previous['penempatan_id'] !== $placementId || $previous['status'] !== 'open') continue;
+        $bill = hp_one($db, "SELECT * FROM tagihan_komite WHERE id=? AND penempatan_id=? AND status='cancelled' FOR UPDATE",
+            [$previous['id'], $placementId]);
+        if (!$bill || !empty($bill['out_period_id'])
+            || sout_period_blocked($db, $student['NO_INDUK'], 'komite', $bill['tahun'].'-'.$bill['bulan'])
+            || sout_has_credit($db, 'komite', $bill)) continue;
+        lf_query($db, "UPDATE tagihan_komite SET status='open', kelas_rombel_snapshot=?, nominal_tagihan=? WHERE id=?",
+            [$rombel, $student['POMG'], $bill['id']]);
+        $restored[] = (int)$bill['id'];
+    }
+    return $restored;
+}
 
 /** Initial admission uses the same billing/snapshot helpers as Data Siswa. */
 function psb_placement_apply(mysqli $db, string $nis, int $targetId, string $year, array $actor): array {
@@ -10,7 +60,7 @@ function psb_placement_apply(mysqli $db, string $nis, int $targetId, string $yea
     }
     if ($student['master_kelas_id'] !== null) {
         $source = class_find($db, (int)$student['master_kelas_id'], false, true);
-        if (!$source || (int)$source['tingkat'] !== 0) throw new RuntimeException('Rombel asal siswa tidak sesuai PSB.');
+        if (!$source || class_kind($source) !== 'psb') throw new RuntimeException('Rombel asal siswa tidak sesuai PSB.');
     }
     [$first] = unit_level_bounds();
     $target = class_find($db, $targetId, true, true);
@@ -18,11 +68,11 @@ function psb_placement_apply(mysqli $db, string $nis, int $targetId, string $yea
         throw new RuntimeException('Pilih rombel aktif pada kelas '.$first.' di unit ini.');
     }
     $unit = unit_active_id();
-    // Returning a regular student to PSB closes the placement first. An active
-    // or graduated academic placement must never be overwritten by admission.
-    $existing=$db->prepare("SELECT id FROM siswa_tahun_ajaran WHERE unit_id=? AND no_induk=? AND status IN ('aktif','lulus') LIMIT 1 FOR UPDATE");
-    $existing->bind_param('is',$unit,$nis);$existing->execute();$hasPlacement=$existing->get_result()->num_rows>0;$existing->close();
-    if($hasPlacement)throw new RuntimeException('Siswa sudah memiliki penempatan aktif atau riwayat kelulusan. Periksa riwayat kelas sebelum penempatan PSB.');
+    $legacyPlacement = psb_placement_legacy_row($db, $nis, $year, $unit);
+    if ($legacyPlacement) {
+        lf_query($db, 'UPDATE siswa_tahun_ajaran SET kelas=?, master_kelas_id=?, kelas_rombel_snapshot=? WHERE id=?',
+            [(string)$first, $targetId, $target['label'], $legacyPlacement['id']]);
+    }
     student_restore_regular_membership($db,$student,$target);
 
     $restore=$db->prepare("SELECT p.id FROM siswa_tahun_ajaran p JOIN tahun_ajaran y ON y.id=p.tahun_ajaran_id AND y.unit_id=p.unit_id WHERE p.no_induk=? AND y.label=? AND p.status='dibatalkan' FOR UPDATE");$restore->bind_param('ss',$nis,$year);$restore->execute();$restoreId=(int)($restore->get_result()->fetch_row()[0]??0);$restore->close();
@@ -38,12 +88,14 @@ function psb_placement_apply(mysqli $db, string $nis, int $targetId, string $yea
     $placement = class_sync_student_current_year($db, $nis, $targetId, $spp, (float)$student['POMG'], true, $sync);
     if (!$placement) throw new RuntimeException('Penempatan tahun berjalan tidak berhasil disimpan.');
     spp_sync_student_discount($db, $nis, (float)$student['potongan_spp_nominal'], $placement);
-    if($restoreId){$label=class_label($target);$restore=$db->prepare("UPDATE tagihan_komite SET status='open',kelas_rombel_snapshot=?,nominal_tagihan=? WHERE penempatan_id=? AND status='cancelled'");$restore->bind_param('sdi',$label,$student['POMG'],$restoreId);$restore->execute();$restore->close();}
+    $restoredKomite = $restoreId ? psb_restore_corrected_komite($db, $student, $restoreId, $target['label']) : [];
     du_create_bill_for_placement($db, $placement, false);
     $duSync = du_reconcile_current_student_override($db, $nis);
     $after = promotion_lock_student($db, $nis);
+    if ($legacyPlacement) $student['_penempatan_psb_legacy'] = $legacyPlacement;
     $beforeJson = json_encode($student, JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE);
-    $after['_psb_placement'] = ['tahun_ajaran'=>$year,'rombel'=>$target['label'],'penempatan_id'=>$placement,'tariff_sync'=>$sync,'du_sync'=>$duSync];
+    $after['_psb_placement'] = ['tahun_ajaran'=>$year,'rombel'=>$target['label'],'penempatan_id'=>$placement,
+        'tariff_sync'=>$sync,'du_sync'=>$duSync,'komite_dipulihkan'=>$restoredKomite];
     $afterJson = json_encode($after, JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE);
     $audit = $db->prepare("INSERT INTO siswa_audit_log(siswa_id,no_induk_snapshot,aksi,before_data,after_data,admin_id,admin_name) VALUES(?,?,'update',?,?,?,?)");
     $audit->bind_param('isssis', $id, $nis, $beforeJson, $afterJson, $actor['id'], $actor['nama']); $audit->execute(); $audit->close();

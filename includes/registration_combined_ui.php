@@ -7,8 +7,8 @@ function rc_status_class(string $status): string {
     return match($status){'Lunas'=>'settled','Belum Lunas'=>'outstanding','Tercakup PSB'=>'covered',default=>'unknown'};
 }
 
-function rc_detail_model(mysqli $db,array $group,string $source): array {
-    $receipts=rc_receipts($db,$group,$source);$capabilities=[];
+function rc_detail_model(mysqli $db,array $group,string $source,array $operators=['*']): array {
+    $receipts=rc_receipts($db,$group,$source,$operators);$capabilities=[];
     $requests=[];$isOut=false;
     if(!unit_all_readonly()){
         require_once __DIR__.'/legacy_transactions.php';require_once __DIR__.'/student_out.php';
@@ -16,16 +16,22 @@ function rc_detail_model(mysqli $db,array $group,string $source): array {
         $nis=(string)($identity['NO_INDUK']??$group['identity']);$isOut=!empty(sout_student($db,$nis,false,(int)$group['unit_id'])['is_out']);
         $ids=[];foreach($receipts as $r)if($r['id']<-1000000000)$ids[]=-$r['id']-1000000000;
         if($ids&&lt_schema_ready($db))foreach(hp_rows($db,'SELECT legacy_payment_id,status FROM transaksi_otorisasi WHERE unit_id=? AND legacy_payment_id IN ('.implode(',',array_map('intval',$ids)).') ORDER BY id DESC',[$group['unit_id']]) as $request)$requests[(int)$request['legacy_payment_id']]??=$request;
+        $nativeIds=array_values(array_filter(array_map('intval',array_column($receipts,'id')),static fn($id)=>$id>0));
+        $payments=$nativeIds?array_column(hp_rows($db,'SELECT id,unit_id,payment_link_version FROM bayar WHERE id IN ('.implode(',',$nativeIds).')'),null,'id'):[];
+        $events=payment_activity_for_payments($db,$nativeIds);
+        $pending=transaction_authorization_pending_for_payments($db,$nativeIds);
     }
     foreach($receipts as $receipt){
         $caps=['can_edit'=>false,'can_delete'=>false,'can_print'=>true];
         if(!unit_all_readonly()){
-            try{$caps=$receipt['id']<-1000000000?lt_capabilities($db,['NO_INDUK'=>$nis,'unit_id'=>$group['unit_id']],$requests[-$receipt['id']-1000000000]??null,false,$isOut):payment_history_model($db,(int)$receipt['id'],false)['capabilities'];}
-            catch(OutOfBoundsException $error){$caps['can_print']=false;}
+            $id=(int)$receipt['id'];
+            if($id<0)$caps=lt_capabilities($db,['NO_INDUK'=>$nis,'unit_id'=>$group['unit_id']],$requests[-$id-1000000000]??null,false,$isOut);
+            elseif(isset($payments[$id]))$caps=payment_capabilities($db,$payments[$id],$events[$id]??[],false,$pending[$id]??[],$isOut);
+            else $caps['can_print']=false;
         }
         $capabilities[(int)$receipt['id']]=$caps;
     }
-    return ['group'=>$group,'evidence'=>rc_tariff_evidence($db,$group),'receipts'=>$receipts,'capabilities'=>$capabilities];
+    return ['group'=>$group,'evidence'=>rc_tariff_evidence($db,$group),'receipts'=>$receipts,'capabilities'=>$capabilities,'operator_filtered'=>!filter_is_all($operators)];
 }
 
 function rc_render_record(mysqli $db,array $row,array $query,bool $selected,int $position): void {
@@ -53,12 +59,13 @@ function rc_render_detail(array $model,array $query): void {
       <?php if($state==='unknown'): ?><details class="du-evidence"><summary>Bukti kewajiban</summary><p><?= $e($ev['reason']) ?></p><?php if(isset($ev['source_tariff'])): ?><p>Tarif referensi: <?= payment_history_money($ev['source_tariff']) ?></p><?php endif; ?></details><?php endif; ?>
     </section>
     <h3 class="du-receipt-heading">Rincian Pembayaran <span><?= count($model['receipts']) ?></span></h3>
+    <?php if($model['operator_filtered']): ?><p class="du-summary-caption">Rincian menampilkan pembayaran dari operator terpilih.</p><?php endif; ?>
     <?php foreach($model['receipts'] as $p):$caps=$model['capabilities'][(int)$p['id']]; ?>
-      <section class="du-receipt-card"><header><span class="du-record-source"><?= $p['id']<0?'Legacy':'SistemSPP' ?></span><time><?= $e(payment_time_label($p)) ?></time></header><div class="du-receipt-amount"><span>Daftar Ulang</span><strong><?= payment_history_money($p['du_amount']) ?></strong></div>
+      <section class="du-receipt-card" data-du-transaction="<?= (int)$p['id'] ?>"><header><span class="du-record-source"><?= $p['id']<0?'Legacy':'SistemSPP' ?></span><time><?= $e(payment_time_label($p)) ?></time></header><div class="du-receipt-amount"><span>Daftar Ulang</span><strong><?= payment_history_money($p['du_amount']) ?></strong></div>
         <?php if(abs($p['du_amount']-$p['total_jumlah'])>.001): ?><p class="du-mixed-total">Total transaksi: <?= payment_history_money($p['total_jumlah']) ?></p><?php endif; ?>
-        <div class="ph-detail-actions"><a class="btn btn-ghost btn-sm" href="lihat.php?<?= $e(http_build_query(['all_periods'=>'1','selected'=>$p['id'],'selected_unit'=>$p['unit_id']])) ?>">Lihat Transaksi</a><?php if(!empty($caps['can_print'])): ?><a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="../laporan/cetak_struk.php?<?= $e(http_build_query(['id'=>$p['id'],'unit_id'=>$p['unit_id']])) ?>">Cetak Bukti Transaksi</a><?php endif; ?><?php if(!empty($caps['can_edit'])):$token=payment_return_create((int)$p['id'],(int)$p['unit_id'],$query); ?><a class="btn btn-ghost btn-sm" href="<?= $e(payment_return_edit_url($token,(int)$p['id'])) ?>">Edit</a><?php endif; ?></div>
+        <div class="ph-detail-actions"><a class="btn btn-ghost btn-sm" href="lihat.php?<?= $e(http_build_query(['all_periods'=>'1','selected'=>$p['id'],'selected_unit'=>$p['unit_id']])) ?>">Lihat Transaksi</a><?php if(!empty($caps['can_print'])): ?><a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="../laporan/cetak_struk.php?<?= $e(http_build_query(['id'=>$p['id'],'unit_id'=>$p['unit_id']])) ?>">Cetak Bukti Transaksi</a><?php endif; ?><?php if(!empty($caps['can_edit'])):$token=payment_return_create((int)$p['id'],(int)$p['unit_id'],$query); ?><a class="btn btn-ghost btn-sm" href="<?= $e(payment_return_edit_url($token,(int)$p['id'])) ?>"><?= transaction_authorization_requires_request()?'Ajukan Edit':'Edit' ?></a><?php endif; ?></div>
       </section>
     <?php endforeach; ?>
-    <?php if(!$model['receipts']): ?><p class="ph-empty">Belum ada transaksi Daftar Ulang pada catatan ini.</p><?php endif; ?>
+    <?php if(!$model['receipts']): ?><p class="ph-empty"><?= $model['operator_filtered']?'Tidak ada pembayaran dari operator terpilih.':'Belum ada transaksi Daftar Ulang pada catatan ini.' ?></p><?php endif; ?>
     <?php
 }

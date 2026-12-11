@@ -24,7 +24,7 @@ const post=(context,values)=>context.request.post(base+'/master_spp.php',{data:n
    await page.locator('#spp-student-search').fill('QA Tarif Khusus');
    await row.locator('input[type=checkbox]').check();await page.locator('.spp-publish-row[data-student-id="'+control+'"] input[type=checkbox]').check();
    await row.locator('select[name^="start_month"]').selectOption('10');
-   const open=()=>row.locator('[data-edit-student-tariff]').click();await open();
+   const open=async()=>{await row.locator('[data-edit-student-tariff]').click();await page.locator('#student-tariff-dialog[open]').waitFor();};await open();
    eq(await page.locator('#sct-student-detail').innerText(),'NIS '+fixture.units[unit].custom.nis+' · '+fixture.units[unit].custom.class+' · TA '+fixture.year,'Duplicate name resolved by student ID');
    eq(await page.locator('#sct-preview-body tr').count(),12,'Twelve billing periods shown');
    await page.locator('#student-tariff-form [name=start_period]').selectOption('2188-11');
@@ -64,7 +64,10 @@ const post=(context,values)=>context.request.post(base+'/master_spp.php',{data:n
     eq(await row.locator('[data-edit-student-tariff]').evaluate(e=>e===document.activeElement),true,'Escape returns focus to edit button');
    }
    await page.setViewportSize({width:1650,height:1000});await page.goto(base+'/master_spp.php?tahun='+encodeURIComponent(fixture.year));
-   const data=await page.locator('#student-tariff-data').textContent();const own=JSON.parse(data)[id];
+   eq(await page.locator('#student-tariff-data').count(),0,'Initial page omits detailed tariff contexts');
+   const tariff=await context.request.get(base+'/master_spp.php',{params:{tahun:fixture.year,tarif_siswa:id,unit_tarif:unit}});
+   eq(tariff.ok(),true,'Scoped tariff detail request succeeds');
+   const own=(await tariff.json()).context;
    eq(own.periods.find(p=>p.period==='2188-11').rate,600000.50,'Custom rates survive reload');
    const form=await page.locator('#student-tariff-form').evaluate(f=>Object.fromEntries(new FormData(f)));
    Object.assign(form,{student_id:String(id),start_period:'2188-11',expected_student_version:own.version,reason:'Invalid request protection',nominal_akhir:'500.000'});
@@ -76,7 +79,7 @@ const post=(context,values)=>context.request.post(base+'/master_spp.php',{data:n
    eq(state(),before,'Invalid HTTP requests cannot change bills');
 
    const publishValues=await page.locator('#spp-publish-form').evaluate(f=>Object.fromEntries(new FormData(f)));
-   Object.assign(publishValues,{'selected_students[]':fixture.units[unit].custom.nis,confirm_previous_debt:'1',_operational_unit:String(unit)});
+   Object.assign(publishValues,{spp_selection:JSON.stringify([[fixture.units[unit].custom.nis,null]]),confirm_previous_debt:'1',_operational_unit:String(unit)});
    const publish=await post(context,publishValues);eq(publish.status(),302,'Publication still accepts the current version');
    const published=await context.request.get(base+'/master_spp.php?tahun='+encodeURIComponent(fixture.year));
    eq((await published.text()).includes('tagihan SPP baru diterbitkan'),true,'Re-publication completes through the existing flow');

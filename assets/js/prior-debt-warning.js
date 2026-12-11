@@ -29,17 +29,19 @@
     const count = modal.querySelector('[data-prior-debt-count]');
     const total = modal.querySelector('[data-prior-debt-total]');
     const continueButton = modal.querySelector('[data-prior-debt-continue]');
-    let pendingForm = null;
+    let pendingForm = null, pendingSelection = null;
 
     function closeModal() {
       modal.hidden = true;
       modal.setAttribute('aria-hidden', 'true');
       document.body.classList.remove('prior-debt-modal-open');
       pendingForm = null;
+      pendingSelection = null;
     }
 
-    function showModal(data, form) {
+    function showModal(data, form, selection) {
       pendingForm = form;
+      pendingSelection = selection;
       count.textContent = Number(data.affected_students || 0).toLocaleString('id-ID') + ' siswa';
       total.textContent = rupiah(data.total_outstanding);
       list.replaceChildren();
@@ -70,6 +72,11 @@
     continueButton.addEventListener('click', function () {
       if (!pendingForm) return;
       const form = pendingForm;
+      if (pendingSelection !== null && new FormData(form).get('spp_selection') !== pendingSelection) {
+        closeModal();
+        form.requestSubmit();
+        return;
+      }
       form.querySelector('[name="confirm_previous_debt"]').value = '1';
       closeModal();
       form.requestSubmit();
@@ -86,19 +93,27 @@
         if (submitButton) submitButton.disabled = true;
         try {
           const payload = new FormData(form);
+          const selection = payload.get('spp_selection');
           payload.set('scope', form.dataset.debtScope || 'selected');
           payload.set('csrf_token', form.querySelector('[name="prior_debt_csrf"]').value);
           const response = await fetch(form.dataset.debtEndpoint || 'tagihan_tunggakan_check.php', {
             method: 'POST', body: payload, credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' }
           });
-          const data = await response.json();
-          if (!response.ok || !data.ok) throw new Error(data.message || 'Pemeriksaan tunggakan gagal.');
+          const data = await response.json().catch(() => null);
+          if (!response.ok || !data?.ok) {
+            throw new Error(data?.message || (response.status === 409
+              ? 'Akun sedang digunakan. Coba periksa kembali setelah proses selesai.'
+              : 'Pemeriksaan tunggakan gagal.'));
+          }
+          if (selection !== null && new FormData(form).get('spp_selection') !== selection) {
+            throw new Error('Pilihan siswa atau bulan berubah. Periksa kembali sebelum menerbitkan.');
+          }
           if (!data.has_debt) {
             confirmation.value = '1';
             form.requestSubmit();
             return;
           }
-          showModal(data, form);
+          showModal(data, form, selection);
         } catch (error) {
           window.showOperationResult({
             type: 'error',
@@ -107,7 +122,7 @@
             source: submitButton,
           });
         } finally {
-          if (submitButton) submitButton.disabled = false;
+          if (submitButton && form.dataset.sppSubmitting !== '1') submitButton.disabled = false;
         }
       }, true);
     });

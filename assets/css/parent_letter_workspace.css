@@ -23,3 +23,46 @@
 .parent-editor-actions{display:flex;align-items:center;justify-content:flex-end;gap:12px;flex-wrap:wrap;margin-top:18px}
 .parent-editor-actions .parent-compose-status{flex-basis:100%;text-align:right}
 @media(max-width:650px){.parent-editor-actions .btn{width:100%;justify-content:center}.parent-editor-actions .parent-compose-status{text-align:left}}
+
+.parent-body-editor{display:grid;gap:22px;align-content:start}
+.parent-body-editor .parent-message{min-height:130px;max-height:360px}
+.parent-body-editor .parent-message :last-child{margin-bottom:0}
+.parent-body-editor .parent-editor-actions,.parent-body-editor .parent-copy-action{margin-top:0}
+.parent-debt-card{min-width:0;border:1px solid var(--border);border-radius:12px;overflow:hidden;background:var(--bg-card)}
+.parent-debt-card header{display:flex;justify-content:space-between;align-items:baseline;gap:6px 14px;flex-wrap:wrap;padding:14px 16px;background:var(--accent-soft);border-bottom:1px solid var(--border)}
+.parent-debt-card header h2{margin:0}
+.parent-debt-table{overflow-x:auto}
+.parent-debt-table table{width:100%;border-collapse:collapse;font-size:var(--read-table,.875rem)}
+.parent-debt-table th,.parent-debt-table td{padding:10px 14px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}
+.parent-debt-table th{color:var(--text-secondary);background:var(--bg-elevated)}
+.parent-debt-table th:first-child,.parent-debt-table tbody td:first-child{text-align:center}
+.parent-debt-table .money{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.parent-debt-table tfoot td{border-bottom:0;background:var(--bg-elevated);font-weight:700}
+@media(min-width:1024px){
+  html body[data-readable-workspace="parent"] .parent-compose-layout:has(.parent-body-editor){grid-template-columns:minmax(240px,1fr) minmax(0,2.7fr)}
+  .parent-body-editor{padding:24px 28px}
+  .parent-debt-table table{table-layout:fixed}
+  .parent-debt-table thead th:first-child{width:4rem}
+  .parent-debt-table thead th:nth-child(2){width:30%}
+  .parent-debt-table thead th.money{width:11rem}
+  .parent-debt-table th,.parent-debt-table td{overflow-wrap:anywhere}
+  .parent-debt-table .money{overflow-wrap:normal}
+  .parent-recipient-list[data-many] .parent-recipient{content-visibility:auto;contain-intrinsic-block-size:auto 3.75rem}
+}
+.parent-letter-workspace .topbar,.parent-letter-list .topbar{background:var(--bg-card);backdrop-filter:none;-webkit-backdrop-filter:none}
+.parent-preview-nav{display:flex;align-items:center;justify-content:flex-end;gap:12px;flex-wrap:wrap;padding:0 20px 12px;font-size:var(--read-note,.8125rem);color:var(--text-muted)}
+
+@media screen and (min-width:769px){
+  html.parent-letter-compose-page{scroll-behavior:auto;--parent-compose-surface:var(--bg-elevated)}
+  html.parent-letter-compose-page[data-theme="dark"]{--parent-compose-surface:var(--bg-surface)}
+  html.parent-letter-compose-page[data-theme] body.parent-letter-workspace{background:var(--bg-surface)}
+  .parent-letter-compose-page .parent-letter-workspace :is(.topbar,.parent-letter-card,.parent-debt-card){background:var(--parent-compose-surface)}
+  .parent-letter-compose-page .parent-letter-card{animation:none;box-shadow:none}
+  .parent-letter-compose-page :is(.parent-letter-card,.parent-rich-editor,.parent-debt-card){overflow:clip}
+  .parent-letter-compose-page .parent-body-editor .parent-message{max-height:none;overflow:visible}
+}
+@media screen and (min-width:1024px){
+  .parent-letter-compose-page .parent-debt-table{overflow:visible}
+}
+
+.parent-preview-viewer :is(.parent-preview-frame,#parent-pdf-retry)[hidden]{display:none}

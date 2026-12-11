@@ -17,7 +17,7 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
     }catch(Throwable $e){http_response_code(409);$error=$e instanceof mysqli_sql_exception?'Aktivasi dibatalkan; periksa status dan relasi siswa.':$e->getMessage();}
 }elseif($_SERVER['REQUEST_METHOD']!=='GET'){http_response_code(405);exit;}
 $s=$koneksi->prepare('SELECT s.*,m.source_class,m.source_name,m.raw_data FROM siswa s JOIN legacy_student_import m ON m.student_id=s.id WHERE s.id=?');$s->bind_param('i',$legacyStudentId);$s->execute();$student=$s->get_result()->fetch_assoc();$s->close();if(!$student){http_response_code(404);exit('Siswa Legacy tidak ditemukan pada unit ini.');}
-$classes=class_all($koneksi,true,false);$years=$koneksi->query("SELECT id,label,status FROM tahun_ajaran WHERE status IN ('published','draft') ORDER BY label='".du_current_academic_year()."' DESC,status='published' DESC,label DESC")->fetch_all(MYSQLI_ASSOC);
+$classes=array_filter(class_all($koneksi,true,false),'legacy_activation_class_allowed');$years=$koneksi->query("SELECT id,label,status FROM tahun_ajaran WHERE status IN ('published','draft') ORDER BY label='".du_current_academic_year()."' DESC,status='published' DESC,label DESC")->fetch_all(MYSQLI_ASSOC);
 $rates=[];foreach($years as $year)foreach($classes as $class)$rates[$year['id']][$class['id']]=spp_current_effective_rate($koneksi,(string)$class['tingkat'],0,$year['label']);
 function la_e($v){return htmlspecialchars((string)$v,ENT_QUOTES,'UTF-8');}
 $sourceRaw=json_decode($student['raw_data'],true)?:[];$sourceKomite=null;

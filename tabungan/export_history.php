@@ -6,13 +6,24 @@ if($_SERVER['REQUEST_METHOD']!=='GET'){http_response_code(405);exit('Gunakan GET
 if(session_status()===PHP_SESSION_ACTIVE)session_write_close();
 try {
     if(($_GET['view']??'active')!=='active')throw new InvalidArgumentException('Ekspor ini tersedia untuk transaksi aktif.');
-    $format=mh_choice($_GET,'format',['xlsx','pdf'],'xlsx');$classes=history_class_filter($koneksi,$_GET);$ops=history_operator_choices($_GET['operator']??null,savings_operator_options($koneksi));
-    $start=(string)($_GET['tanggal_awal']??date('Y-m-01'));$end=(string)($_GET['tanggal_akhir']??date('Y-m-d'));
-    foreach([$start,$end] as $date)if(!preg_match('/^\d{4}-\d{2}-\d{2}$/D',$date))throw new InvalidArgumentException('Tanggal tidak valid.');
+    $format=mh_choice($_GET,'format',['xlsx','pdf'],'xlsx');$classes=history_class_filter($koneksi,$_GET);
+    $operator=$_GET['operator']??null;
+    $ops=history_operator_choices($operator,in_array($operator,[null,'','*',['*']],true)?[]:savings_operator_options($koneksi));
+    $start=$_GET['tanggal_awal']??date('Y-m-d',strtotime('-1 month'));$end=$_GET['tanggal_akhir']??date('Y-m-d');
+    foreach([$start,$end] as $date){
+        if(!is_string($date)||!preg_match('/^\d{4}-\d{2}-\d{2}$/D',$date)||spp_date_value($date)?->format('Y-m-d')!==$date)
+            throw new InvalidArgumentException('Tanggal tidak valid.');
+    }
     if($start>$end)[$start,$end]=[$end,$start];
-    $query=mh_savings_read_query($koneksi,$_GET,$classes,$ops,$start.' 00:00:00',date('Y-m-d H:i:s',strtotime($end.' +1 day')));
-    $total=(int)lf_one($koneksi,'SELECT COUNT(*) n FROM ('.$query['sql'].') z',$query['args'])['n'];$size=page_size_param('per_page',[10,25,50],10);$pages=max(1,(int)ceil($total/$size));$page=min($pages,page_int_param('page'));$sql=$query['sql'].' ORDER BY TANGGAL DESC,jenis,id DESC';
-    $result=['page'=>$page,'pages'=>$pages,'total'=>$total,'rows'=>$format==='pdf'?lf_rows($koneksi,$sql.' LIMIT '.$size.' OFFSET '.(($page-1)*$size),$query['args']):[],'read_sql'=>$sql,'read_args'=>$query['args']];
+    $periodStart=$start.' 00:00:00';
+    $periodEnd=date('Y-m-d H:i:s',strtotime($end.' +1 day'));
+    if($format==='pdf'){
+        $keys=mh_savings_read_query($koneksi,$_GET,$classes,$ops,$periodStart,$periodEnd,true);
+        $result=mh_savings_history_page($koneksi,$keys,page_int_param('page'),page_size_param('per_page',[10,25,50],10),'',0,false);
+    }else{
+        $query=mh_savings_read_query($koneksi,$_GET,$classes,$ops,$periodStart,$periodEnd,operatorDetails:false);
+        $result=['read_sql'=>$query['sql'].' ORDER BY TANGGAL DESC,jenis,id DESC','read_args'=>$query['args']];
+    }
     $headers=['Nama Pemilik','Identitas Sumber / NIS','Unit','Kelas','Tanggal','Masuk','Keluar','Penyesuaian','Jenis Jurnal','Jenis Pemilik'];
     $clockOverrides=journal_time_overrides($koneksi);
     $values=static fn($p)=>[$p['NAMA'],$p['NO_INDUK'],unit_label((int)$p['unit_id']),class_label($p),spp_date_label($p['TANGGAL'],true,$p['TANGGAL']?((int)$p['id']>0||in_array($p['origin'],['new','adjustment'],true)?'datetime':($clockOverrides[-(int)$p['id']-1000000000]??(substr($p['TANGGAL'],11,8)==='00:00:00'?'date':'datetime'))):'none'),$p['nominal'],$p['keluar'],$p['adjustment_delta'],['native'=>'SistemSPP','new'=>'SistemSPP','legacy'=>'Jurnal Legacy','adjustment'=>'Penyesuaian Saldo Migrasi'][$p['origin']]??$p['origin'],$p['student_id']?'Siswa':'Rekening non-siswa'];

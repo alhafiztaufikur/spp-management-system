@@ -140,11 +140,11 @@
     const mode = target.value;
     const selected = master.selectedOptions[0];
     if (!selected?.dataset.version) return;
-    const ids = new Set(selectedIds);
     form.dataset.submitting = '1';
     try {
       await loadRoster();
       if (target.value !== mode || master.selectedOptions[0] !== selected) return;
+      const ids = new Set(selectedIds);
       const students = roster.students.filter(row => mode === 'all' || ids.has(mode === 'rombel' ? row.class_id : row.id));
       if (!students.length) {
         setError('Pilih sasaran yang memiliki siswa aktif.');
@@ -153,10 +153,14 @@
       }
       const choices = mode === 'rombel' ? roster.classes : roster.students;
       const selection = choices.filter(row => ids.has(row.id)).map(row => row.label ?? row.name);
+      const [whole, fraction = ''] = selected.dataset.nominal.split('.');
+      const total = (BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0'))) * BigInt(students.length);
+      const cents = total % 100n;
+      const totalLabel = (total / 100n).toLocaleString('id-ID') + (cents ? ',' + String(cents).padStart(2, '0') : '');
       const rows = [
         selected.textContent,
         students.length + ' siswa sasaran',
-        'Maksimal nilai tagihan Rp ' + (students.length * Number(selected.dataset.nominal)).toLocaleString('id-ID'),
+        'Maksimal nilai tagihan Rp ' + totalLabel,
         ...selection.slice(0, 8),
       ];
       if (selection.length > 8) rows.push((selection.length - 8) + ' sasaran lainnya');
@@ -168,6 +172,11 @@
         action: 'Terbitkan Tagihan',
       }, event.submitter);
       if (!confirmed) return;
+      if (target.value !== mode || master.selectedOptions[0] !== selected
+        || ids.size !== selectedIds.size || [...ids].some(id => !selectedIds.has(id))) {
+        setError('Master atau sasaran berubah. Tinjau kembali sebelum menerbitkan.');
+        return;
+      }
       field('version').value = selected.dataset.version;
       field('target-ids').value = JSON.stringify(Array.from(ids));
       field('expected-ids').value = JSON.stringify(students.map(row => row.id));

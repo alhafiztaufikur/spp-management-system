@@ -72,10 +72,10 @@ try{
         $check((float)komite_bill($db,$nis,'08','2187')['nominal_tagihan']===20000.0,'Master Siswa Komite syncs future unpaid bill');
         $filters=report_filters($db,['template'=>'spp-tahunan','tahun_ajaran'=>'2187/2188','student_id'=>$id,'siswa_status'=>'all','kategori'=>'spp']);$before=[];
         foreach(['spp','komite'] as $kind){$rows=report_monthly_evidence($db,$kind,report_academic_months('2187/2188'),$filters);$check(count($rows)===1,'Unplaced advance appears in target report');$before[$kind]=$rows[0]['total_bayar'];$check($before[$kind]===($kind==='spp'?325000.50:15000.0),'Target report counts cash once');}
-        $historyFilter=report_filters($db,['template'=>'riwayat-tagihan','student_id'=>$id,'siswa_status'=>'all']);$historyFilter['_billing_as_of']='';$history=report_billing_history_data($db,$historyFilter);
+        $historyFilter=report_filters($db,['template'=>'riwayat-tagihan','student_id'=>$id,'siswa_status'=>'all','billing_year'=>'*']);$historyFilter['_billing_as_of']='';$history=report_billing_history_data($db,$historyFilter);
         $check(count(array_filter($history['rows'],static fn($r)=>in_array($r['komponen_key']??'',['spp','komite'],true)))===48,'History retains current and future obligations');
-        $visibleFilter=report_filters($db,['template'=>'riwayat-tagihan','student_id'=>$id,'siswa_status'=>'all']);$visibleHistory=report_billing_history_data($db,$visibleFilter);
-        $check(count(array_filter($visibleHistory['rows'],static fn($r)=>in_array($r['komponen_key']??'',['spp','komite'],true)&&($r['periode_code']??'')==='2187-07'))===2,'Default history retains paid future month');
+        $visibleFilter=report_filters($db,['template'=>'riwayat-tagihan','student_id'=>$id,'siswa_status'=>'all','billing_year'=>'*']);$visibleHistory=report_billing_history_data($db,$visibleFilter);
+        $check(count(array_filter($visibleHistory['rows'],static fn($r)=>in_array($r['komponen_key']??'',['spp','komite'],true)&&($r['periode_code']??'')==='2187-07'))===2,'History across all academic years retains the paid future month');
         $ids=hp_rows($db,'SELECT id,bulan,tahun FROM tagihan_spp WHERE no_induk=? ORDER BY id',[$nis]);$alloc=hp_rows($db,'SELECT a.* FROM spp_alokasi a JOIN spp_alokasi_batch b ON b.id=a.batch_id WHERE b.no_induk=? ORDER BY a.id',[$nis]);
         $reject(fn()=>lf_query($db,"UPDATE tagihan_spp SET penempatan_asal_id=NULL WHERE no_induk=? AND tahun='2187' AND bulan='08'",[$nis]),'Database rejects removed origin');
         $reject(fn()=>lf_query($db,"UPDATE tagihan_komite SET bulan='99' WHERE no_induk=? AND tahun='2187' AND bulan='08'",[$nis]),'Database rejects malformed future period');

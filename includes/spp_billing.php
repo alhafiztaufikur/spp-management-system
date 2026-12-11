@@ -396,35 +396,35 @@ function spp_publish_placement_periods(mysqli $db,int $masterYearId,array $maste
 }
 
 function spp_publish_students(mysqli $db, int $masterYearId, array $students, array $startMonths = [], bool $useLegacyTariffs = false): array {
+    $selected=[]; foreach($students as $nis){$nis=trim((string)$nis);if($nis!=='')$selected[$nis]=$nis;}
+    if(!$selected) throw new RuntimeException('Pilih minimal satu siswa untuk penerbitan SPP.');
     $stmt=$db->prepare('SELECT mst.status,ta.id tahun_ajaran_id,ta.label FROM master_spp_tahun mst JOIN tahun_ajaran ta ON ta.id=mst.tahun_ajaran_id WHERE mst.id=? FOR UPDATE');
     $stmt->bind_param('i',$masterYearId);$stmt->execute();$master=$stmt->get_result()->fetch_assoc();$stmt->close();
     if(!$master || $master['status']==='closed') throw new RuntimeException('Tahun SPP sudah ditutup atau tidak tersedia.');
     if($master['label']===du_next_year()){
-        require_once __DIR__.'/spp_advance.php';$result=spa_complete_year($db,$masterYearId,$students);
+        require_once __DIR__.'/spp_advance.php';$result=spa_complete_year($db,$masterYearId,array_values($selected));
         return $result+['legacy_covered'=>0,'before_transition'=>0,'ineligible'=>[]];
     }
     $rates=spp_master_rates($db,$masterYearId);
-    $selected=[]; foreach($students as $nis){$nis=trim((string)$nis);if($nis!=='')$selected[$nis]=true;}
-    if(!$selected) throw new RuntimeException('Pilih minimal satu siswa untuk penerbitan SPP.');
     $allLegacy=true;foreach(array_keys($selected) as $nis)if(lop_tariff($db,(string)$nis,(string)$master['label'])===null){$allLegacy=false;break;}
     [$firstLevel]=unit_level_bounds();
     foreach($rates as $level=>$rate)if($level!==$firstLevel&&$rate<=0&&!$allLegacy)throw new RuntimeException('Lengkapi tarif dasar kelas '.$level.' sebelum menerbitkan.');
     if($useLegacyTariffs)foreach(array_keys($selected) as $nis)if(lop_tariff($db,(string)$nis,(string)$master['label'])===null)throw new RuntimeException('Tarif Legacy siswa belum disahkan.');
     spp_sync_active_placement_rates($db, (int)$master['tahun_ajaran_id'], $rates, array_keys($selected));
-    $periods=spp_academic_periods((string)$master['label']);
+    $months=array_column(spp_academic_periods((string)$master['label']),'bulan');
     $created=0;$skipped=0;$legacyCovered=0;$beforeTransition=0;$ineligible=[];
     $find=$db->prepare("SELECT sta.id,sta.no_induk,sta.kelas,sta.master_kelas_id,sta.kelas_rombel_snapshot,sta.spp_covered_by_psb,sta.komite_mulai_bulan,s.potongan_spp_nominal,s.is_active
       FROM siswa_tahun_ajaran sta JOIN siswa s ON s.NO_INDUK=sta.no_induk AND s.unit_id=sta.unit_id
-      WHERE sta.status<>'dibatalkan' AND sta.tahun_ajaran_id=? AND sta.no_induk=? AND CAST(sta.kelas AS UNSIGNED) " . unit_level_between_sql() . " LIMIT 1 FOR UPDATE");
+      WHERE sta.status<>'dibatalkan' AND sta.tahun_ajaran_id=? AND sta.no_induk=? AND s.is_active=1 AND s.legacy_pending=0 AND CAST(sta.kelas AS UNSIGNED) " . unit_level_between_sql() . " LIMIT 1 FOR UPDATE");
     foreach(array_keys($selected) as $nis){
         $yearId=(int)$master['tahun_ajaran_id'];$find->bind_param('is',$yearId,$nis);$find->execute();$placement=$find->get_result()->fetch_assoc();
-        if(!$placement || (int)$placement['is_active']!==1){$ineligible[]=$nis;continue;}
+        if(!$placement){$ineligible[]=$nis;continue;}
         // Manual Legacy activation creates only a placement. Explicit publication prepares
         // its Komite pair too; INSERT IGNORE preserves existing bills and paid snapshots.
         require_once __DIR__.'/komite_billing.php';
         if(isset($startMonths[$nis])){
-            if(!in_array((string)$startMonths[$nis],array_column($periods,'bulan'),true))throw new RuntimeException('Bulan mulai tagihan tidak valid.');
-            komite_set_start_month($db,(int)$placement['id'],(string)$startMonths[$nis]);
+            if(!in_array((string)$startMonths[$nis],$months,true))throw new RuntimeException('Bulan mulai tagihan tidak valid.');
+            komite_set_start_month($db,(int)$placement['id'],(string)$startMonths[$nis],false);
         }
         komite_sync_placement($db,(int)$placement['id']);
         $emitted=spp_publish_placement_periods($db,$masterYearId,$master,$placement,$rates,(string)($startMonths[$nis]??$placement['komite_mulai_bulan']??'07'));
@@ -448,6 +448,7 @@ function spp_open_bills(mysqli $db, string $noInduk, bool $forUpdate=false): arr
       WHERE ts.no_induk=? AND ts.status='open'
       GROUP BY ts.id HAVING ts.nominal_tagihan-paid>.001 ORDER BY CAST(ts.tahun AS UNSIGNED),CAST(ts.bulan AS UNSIGNED),ts.id";
     if($forUpdate)$sql.=' FOR UPDATE';
+    elseif($cacheRead)$sql=hp_sql($db,$sql);
     $stmt=$db->prepare($sql);$stmt->bind_param('s',$noInduk);$stmt->execute();$rows=$stmt->get_result()->fetch_all(MYSQLI_ASSOC);$stmt->close();
     foreach($rows as &$row){$row['legacy_paid']=lb_spp_credit($db,$noInduk,$row['bulan'],$row['tahun']);$row['paid']=(float)$row['paid']+$row['legacy_paid'];$row['remaining']=max(0,(float)$row['nominal_tagihan']-$row['paid']);}unset($row);
     $rows=array_values(array_filter($rows,static fn($r)=>$r['remaining']>.001));
@@ -456,7 +457,8 @@ function spp_open_bills(mysqli $db, string $noInduk, bool $forUpdate=false): arr
 }
 
 function spp_published_period_status(mysqli $db, string $noInduk, string $month, string $year, int $excludePaymentId=0): array {
-    $stmt=$db->prepare("SELECT ts.id,ts.bulan,ts.tahun,ts.nominal_tagihan,ts.status,COALESCE(SUM(CASE WHEN ab.status='active' AND (ab.bayar_id IS NULL OR ab.bayar_id<>?) THEN a.nominal_dari_bayar ELSE 0 END),0) paid FROM tagihan_spp ts LEFT JOIN spp_alokasi a ON a.tagihan_spp_id=ts.id LEFT JOIN spp_alokasi_batch ab ON ab.id=a.batch_id WHERE ts.no_induk=? GROUP BY ts.id ORDER BY CAST(ts.tahun AS UNSIGNED),CAST(ts.bulan AS UNSIGNED)");
+    $sql="SELECT ts.id,ts.bulan,ts.tahun,ts.nominal_tagihan,ts.status,COALESCE(SUM(CASE WHEN ab.status='active' AND (ab.bayar_id IS NULL OR ab.bayar_id<>?) THEN a.nominal_dari_bayar ELSE 0 END),0) paid FROM tagihan_spp ts LEFT JOIN spp_alokasi a ON a.tagihan_spp_id=ts.id LEFT JOIN spp_alokasi_batch ab ON ab.id=a.batch_id WHERE ts.no_induk=? GROUP BY ts.id ORDER BY CAST(ts.tahun AS UNSIGNED),CAST(ts.bulan AS UNSIGNED)";
+    $stmt=$db->prepare(($_SERVER['REQUEST_METHOD']??'')==='GET'?hp_sql($db,$sql):$sql);
     $stmt->bind_param('is',$excludePaymentId,$noInduk);$stmt->execute();$bills=$stmt->get_result()->fetch_all(MYSQLI_ASSOC);$stmt->close();
     $selected=null;$older=null;
     $target=(int)$year*100+(int)$month;
@@ -492,9 +494,10 @@ function spp_payment_payload(mysqli $db, int $excludePaymentId = 0, ?string $noI
     $result=$db->query('SELECT NO_INDUK FROM siswa'.($noInduk===null?'':" WHERE NO_INDUK='".$db->real_escape_string($noInduk)."'"));
     while($row=$result->fetch_assoc())$payload[$row['NO_INDUK']]=['tagihan'=>[]];
     $excludeAllocation=$excludePaymentId>0?' AND (ab.bayar_id IS NULL OR ab.bayar_id<>'.(int)$excludePaymentId.')':'';
-    $result=$db->query("SELECT ts.*,ta.label tahun_ajaran,COALESCE(SUM(CASE WHEN ab.status='active'".$excludeAllocation." THEN a.nominal_dari_bayar ELSE 0 END),0) paid
+    $sql="SELECT ts.*,ta.label tahun_ajaran,COALESCE(SUM(CASE WHEN ab.status='active'".$excludeAllocation." THEN a.nominal_dari_bayar ELSE 0 END),0) paid
       FROM tagihan_spp ts JOIN tahun_ajaran ta ON ta.id=ts.tahun_ajaran_id LEFT JOIN spp_alokasi a ON a.tagihan_spp_id=ts.id LEFT JOIN spp_alokasi_batch ab ON ab.id=a.batch_id
-      WHERE ts.status='open' $filter GROUP BY ts.id ORDER BY CAST(ts.tahun AS UNSIGNED),CAST(ts.bulan AS UNSIGNED)");
+      WHERE ts.status='open' $filter GROUP BY ts.id ORDER BY CAST(ts.tahun AS UNSIGNED),CAST(ts.bulan AS UNSIGNED)";
+    $result=$db->query(($_SERVER['REQUEST_METHOD']??'')==='GET'?hp_sql($db,$sql):$sql);
     while($row=$result->fetch_assoc()){
         $row['paid']=(float)$row['paid']+lb_spp_credit($db,$row['no_induk'],$row['bulan'],$row['tahun']);
         $remaining=max(0,(float)$row['nominal_tagihan']-(float)$row['paid']);if($remaining<=.001)continue;

@@ -8,7 +8,11 @@ if(in_array($action,['request_edit','request_hapus','direct_edit','direct_hapus'
 $kind=is_string($_POST['jenis']??null)?$_POST['jenis']:'';$id=filter_var($_POST['id']??null,FILTER_VALIDATE_INT)?:0;
 $back=$decision?'../otorisasi_transaksi.php':'riwayat.php';
 $returnRombel=null;
-if(!$decision&&isset($_POST['return_rombel'])){require_once __DIR__.'/../includes/history_class_filter.php';$returnRombel=history_class_filter($koneksi,['rombel'=>$_POST['return_rombel']])['values'];}
+if(!$decision&&isset($_POST['return_rombel'])){
+    $rombel=$_POST['return_rombel'];
+    if($rombel==='*'||$rombel===['*'])$returnRombel=['*'];
+    else{require_once __DIR__.'/../includes/history_class_filter.php';$returnRombel=history_class_filter($koneksi,['rombel'=>$rombel])['values'];}
+}
 $saved=false;
 try{
     savings_correct($koneksi,$action,$kind,$id,$_POST,(int)$_SESSION['admin_id'],(int)($_POST['request_id']??0));
@@ -24,5 +28,12 @@ catch(Throwable $e){if($e instanceof mysqli_sql_exception)error_log('Koreksi tab
 $query=[];foreach(['nis','tanggal_awal','tanggal_akhir','page','per_page','student_id','owner_id','view','all_periods','back_context'] as $key)if(is_scalar($_POST['return_'.$key]??null))$query[$key]=(string)$_POST['return_'.$key];
 if($returnRombel!==null)$query['rombel']=$returnRombel;
 require_once '../includes/savings_operator.php';
-if(!$decision){try{$query['operator']=history_operator_choices($_POST['return_operator']??null,savings_operator_options($koneksi));}catch(InvalidArgumentException $e){$query['operator']=['*'];}}
+if(!$decision){
+    $operator=$_POST['return_operator']??null;
+    $query['operator']=['*'];
+    if(!in_array($operator,[null,'*',['*']],true)){
+        try{$query['operator']=history_operator_choices($operator,savings_operator_options($koneksi));}
+        catch(InvalidArgumentException $e){}
+    }
+}
 if(!$decision&&$id!==0&&!($saved&&$action==='direct_hapus'))$query+=['jenis'=>$kind,'id'=>$id];header('Location: '.$back.($query?'?'.http_build_query($query):''),true,303);exit;

@@ -1,17 +1,25 @@
 <?php
 session_start();
-unset($_GET['source'], $_GET['owner_type']);
+unset($_GET['undated'], $_GET['include_undated'], $_GET['source'], $_GET['owner_type']);
 require_once __DIR__.'/../koneksi.php';require_once __DIR__.'/../includes/auth.php';requireRole(['admin','kasir','bendahara']);
 require_once __DIR__.'/../includes/payment_history.php';require_once __DIR__.'/../includes/history_operator_filter.php';require_once __DIR__.'/../includes/history_class_filter.php';require_once __DIR__.'/../includes/migrated_history.php';require_once __DIR__.'/../includes/pagination.php';
 if($_SERVER['REQUEST_METHOD']!=='GET'){http_response_code(405);exit('Gunakan GET.');}
 if(session_status()===PHP_SESSION_ACTIVE)session_write_close();
 try {
     if(($_GET['view']??'active')!=='active')throw new InvalidArgumentException('Ekspor ini tersedia untuk transaksi aktif.');
-    $format=mh_choice($_GET,'format',['xlsx','pdf'],'xlsx');$classes=history_class_filter($koneksi,$_GET);$ops=history_operator_choices($_GET['operator']??null,history_operator_options($koneksi));
-    $start=(string)($_GET['tanggal_awal']??date('Y-m-01'));$end=(string)($_GET['tanggal_akhir']??date('Y-m-d'));
-    foreach([$start,$end] as $date)if(!preg_match('/^\d{4}-\d{2}-\d{2}$/D',$date))throw new InvalidArgumentException('Tanggal tidak valid.');
-    if($start>$end)[$start,$end]=[$end,$start];
-    $result=mh_payment_page($koneksi,$_GET,$classes,$ops,$start.' 00:00:00',date('Y-m-d H:i:s',strtotime($end.' +1 day')),page_int_param('page'),page_size_param('per_page',[10,25,50],10));
+    foreach(['search','student_id','owner_id','selected','page','per_page'] as $key){
+        if(isset($_GET[$key])&&!is_string($_GET[$key]))throw new InvalidArgumentException('Parameter riwayat tidak valid.');
+    }
+    $format=mh_choice($_GET,'format',['xlsx','pdf'],'xlsx');
+    [$start,,$endExclusive]=payment_history_dates($_GET);
+    $classes=history_class_filter($koneksi,$_GET);
+    $operator=$_GET['operator']??null;
+    $options=$operator===null||$operator==='*'||$operator===['*']?[]:history_operator_options($koneksi);
+    $ops=history_operator_choices($operator,$options);
+    // Page and size come from the displayed list. A stale selection must not redirect the PDF to another page.
+    unset($_GET['selected']);
+    $result=mh_payment_page($koneksi,$_GET,$classes,$ops,$start.' 00:00:00',$endExclusive,
+        page_int_param('page'),page_size_param('per_page',PAYMENT_HISTORY_PAGE_SIZES,PAYMENT_HISTORY_DEFAULT_PAGE_SIZE),$format==='xlsx');
     $headers=['Nama Pemilik','Identitas Sumber / NIS','Unit','Kelas Sumber','Tanggal','Nominal','Sumber','Jenis Pemilik'];
     $feeMaster=$result['fee_master'];if($feeMaster)$headers[]='Nominal '.$feeMaster['nama'];
     $values=static fn($p)=>[$p['NAMA'],$p['NO_INDUK'],unit_label((int)$p['unit_id']),$p['kelas_transaksi'],payment_time_label($p),$p['total_jumlah'],$p['source_kind']==='legacy'?'Legacy':'SistemSPP',$p['owner_type']==='student'?'Siswa':'Rekening non-siswa',...($feeMaster?[$p['fee_amount']]:[])];

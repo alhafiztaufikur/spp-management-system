@@ -127,7 +127,8 @@
   .payment-input-controls .history-periode {font-variant-numeric:tabular-nums;white-space:nowrap}
   .payment-input-controls .history-periode .ph-period-default {display:none}
   .payment-input-controls .history-periode .ph-period-numeric {display:inline}
-  .payment-input-controls #sh-detail[open] {display:flex;flex-direction:column;width:min(880px,calc(100vw - 48px));max-height:calc(100dvh - 48px)}
+  html:has(body.payment-input-controls #sh-detail[open]) {overflow:hidden;scrollbar-gutter:stable}
+  .payment-input-controls #sh-detail[open] {display:flex;flex-direction:column;width:min(880px,calc(100vw - 48px));max-height:calc(100dvh - 48px);overflow:clip}
   .payment-input-controls #sh-detail > header {flex:none;flex-wrap:nowrap}
   .payment-input-controls #sh-detail-close {
     flex:none;display:inline-flex;align-items:center;justify-content:center;
@@ -136,7 +137,12 @@
     font:650 14px/1 var(--font-body);white-space:nowrap;
   }
   .payment-input-controls #sh-detail-close:hover {background:var(--accent-glow)}
-  .payment-input-controls #sh-detail-content {min-height:0;max-height:none;overflow:auto;overscroll-behavior:contain}
+  /* Keep scroll painting inside the dialog content. */
+  .payment-input-controls #sh-detail-content {
+    min-height:0;max-height:none;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;
+    contain:paint;will-change:scroll-position;
+  }
+  .payment-input-controls .student-history .payment-history-table-wrap {contain:layout paint;overscroll-behavior-x:contain}
   .payment-input-controls #sh-detail .ph-student-period {
     display:flex;flex-direction:column;align-items:flex-end;min-width:0;max-width:42%;text-align:right;
   }

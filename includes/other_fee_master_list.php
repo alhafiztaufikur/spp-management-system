@@ -22,9 +22,10 @@ $csrf = $e($_SESSION['csrf_master_biaya_lain']);
             $historyQuery = ['fee_master_id'=>$id,'all_periods'=>'1'];
             $nominal = $item['jenis_pembayaran']==='input_manual' ? 'Diisi saat bayar' :
                 ($reserved ? 'Per pengesahan' : (!empty($item['legacy_tariff_pending']) ? 'Tarif belum ditetapkan' :
-                'Rp '.number_format((float)$item['nominal'], 0, ',', '.')));
+                'Rp '.ofb_amount_label($item['nominal'])));
+            $version = other_fee_master_version($item);
         ?>
-          <tr data-master-id="<?= $id ?>">
+          <tr data-master-id="<?= $id ?>" data-master-version="<?= $version ?>">
             <td data-label="No"><?= $offset + $index + 1 ?></td>
             <td data-label="Nama Biaya"><strong><?= unit_record_badge($item) ?><?= $e($item['nama']) ?></strong></td>
             <td data-label="Nominal" class="nominal"><?= $e($nominal) ?></td>
@@ -57,6 +58,7 @@ $csrf = $e($_SESSION['csrf_master_biaya_lain']);
                   <input type="hidden" name="csrf_token" value="<?= $csrf ?>">
                   <input type="hidden" name="aksi" value="toggle">
                   <input type="hidden" name="id" value="<?= $id ?>">
+                  <input type="hidden" name="expected_master" value="<?= $version ?>">
                   <input type="hidden" name="target_active" value="<?= $active ? '0' : '1' ?>">
                   <button class="btn-tbl btn-tbl-toggle" type="submit"><?= $active ? 'Nonaktifkan' : 'Aktifkan' ?></button>
                 </form>
@@ -69,9 +71,10 @@ $csrf = $e($_SESSION['csrf_master_biaya_lain']);
                       <input type="hidden" name="csrf_token" value="<?= $csrf ?>">
                       <input type="hidden" name="aksi" value="hapus">
                       <input type="hidden" name="id" value="<?= $id ?>">
-                      <button class="btn-tbl btn-tbl-del" type="submit" <?= $deletable ? '' : 'disabled title="Sudah memiliki tagihan atau riwayat transaksi"' ?>>Hapus</button>
+                      <input type="hidden" name="expected_master" value="<?= $version ?>">
+                      <button class="btn-tbl btn-tbl-del" type="submit" <?= $deletable ? '' : 'disabled title="Sudah memiliki tagihan atau riwayat pemakaian"' ?>>Hapus</button>
                     </form>
-                    <?php if (!$deletable): ?><small class="fee-master-lock">Sudah memiliki tagihan atau riwayat transaksi.</small><?php endif; ?>
+                    <?php if (!$deletable): ?><small class="fee-master-lock">Sudah memiliki tagihan atau riwayat pemakaian.</small><?php endif; ?>
                   <?php endif; ?>
                 </span>
               <?php endif; ?>
@@ -81,6 +84,6 @@ $csrf = $e($_SESSION['csrf_master_biaya_lain']);
       </tbody>
     </table>
   </div>
-  <?php render_pagination('master_biaya_lain.php', ['master_tab'=>$masterTab], $masterPage, $masterPages, $masterTotal, $perPage, 'master biaya', fragment: '#daftar-master-biaya'); ?>
+  <?php render_pagination('master_biaya_lain.php', ['master_tab'=>$masterTab]+(($_GET['rincian']??null)==='1'?['rincian'=>'1']:[]), $masterPage, $masterPages, $masterTotal, $perPage, 'master biaya', fragment: '#daftar-master-biaya'); ?>
   <?php endif; ?>
 </div>

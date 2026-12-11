@@ -1,6 +1,6 @@
 <?php
 /** Bound Dompdf's HTML/frame tree while retaining one PDF and the existing HTML styles. */
-function global_report_render_pdf_fragments(iterable $documents,string $orientation,bool $cleanFooter=false): string {
+function global_report_render_pdf_fragments(iterable $documents,string $orientation,bool $cleanFooter=false,bool $numberPages=true): string {
     $canvas=null;$fontMetrics=null;
     foreach($documents as $document){
         $options=new \Dompdf\Options();$options->set('isRemoteEnabled',false);$options->set('isHtml5ParserEnabled',true);$options->setDefaultMediaType('print');$options->setChroot(realpath(__DIR__.'/..'));
@@ -13,8 +13,10 @@ function global_report_render_pdf_fragments(iterable $documents,string $orientat
     }
     if($canvas===null)throw new RuntimeException('Laporan tidak memiliki halaman.');
     // CSS counters restart with each HTML tree; number the completed document once.
-    if($cleanFooter)global_report_pdf_page_numbers($canvas);
-    else $canvas->page_text($canvas->get_width()-85,$canvas->get_height()-23,'Halaman {PAGE_NUM}',$fontMetrics->getFont('Helvetica'),8,[.4,.4,.4]);
+    if($numberPages){
+        if($cleanFooter)global_report_pdf_page_numbers($canvas);
+        else $canvas->page_text($canvas->get_width()-85,$canvas->get_height()-23,'Halaman {PAGE_NUM}',$fontMetrics->getFont('Helvetica'),8,[.4,.4,.4]);
+    }
     return $canvas->output();
 }
 /** Place the rule and number together so their positions cannot drift apart. */

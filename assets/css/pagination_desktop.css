@@ -12,6 +12,7 @@
  body .desktop-pagination-source{display:none!important}
  body .desktop-pager[hidden]{display:none!important}
  .ph-list-panel>.desktop-pager{padding:0 14px}
+ .sw-history-list>.desktop-pager{margin:10px 0 16px;padding-inline:16px;gap:12px}
  html body#global-report-workspace .report-template-shell [data-report-results]>.desktop-pager{box-sizing:border-box;margin:0;padding:16px 24px 20px}
 }
 

@@ -50,7 +50,7 @@ sc_check(sc_http('siswa/daftar.php',$memberPost)[0]===302,'Member create failed'
 $newMember=special_class_query($koneksi,'SELECT * FROM siswa WHERE NO_INDUK=?',[$newNis])->fetch_assoc();sc_check($newMember&&$newMember['KELAS']==='CUSTOM'&&(float)$newMember['SPP_PERBULAN']===0.0,'Nonacademic member did not save correctly');
 foreach($financial as $t)sc_check((int)$koneksi->query("SELECT COUNT(*) FROM `$t`")->fetch_row()[0]===$before[$t],'Member create affected '.$t);
 [$status,$body]=sc_http('siswa/daftar.php?edit='.$student);preg_match('/name="csrf_token" value="([a-f0-9]{64})"/',spp_test_form_scope($body,'no_induk'),$csrf);
-$editPost=array_replace($memberPost,['aksi'=>'update','id'=>$student,'no_induk'=>$nis,'nama'=>$tag.' Member Edited','master_kelas_id'=>$id,'csrf_token'=>$csrf[1]]);sc_http('siswa/daftar.php',$editPost);
+$editPost=array_replace($memberPost,['aksi'=>'update','id'=>$student,'no_induk'=>$nis,'nama'=>$tag.' Member Edited','master_kelas_id'=>$id,'csrf_token'=>$csrf[1],'student_version'=>spp_test_student_edit_version($body)]);sc_http('siswa/daftar.php',$editPost);
 if(special_class_query($koneksi,'SELECT NAMA FROM siswa WHERE id=?',[$student])->fetch_row()[0]!==$tag.' Member Edited'){[, $debug]=sc_http('siswa/daftar.php?edit='.$student);preg_match('/class="alert[^"]*"[^>]*>(.*?)<\/div>/s',$debug,$failure);throw new RuntimeException('Inactive edit: '.strip_tags($failure[1]??'No flash available'));}
 $rolesColumn=$koneksi->query("SHOW COLUMNS FROM admin LIKE 'role'")->fetch_assoc()['Type'];
 foreach(['bendahara','admin','kasir'] as $role){if(!str_contains($rolesColumn,"'".$role."'"))continue;

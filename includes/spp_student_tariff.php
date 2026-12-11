@@ -60,8 +60,17 @@ function sct_master_read_bills(mysqli $db,int $masterId): array {
     return $out;
 }
 function sct_context(mysqli $db,array $master,array $student,array $rates,array $bills,?array $coverage=null): array {
+    $periods = sct_period_details($db, $master['label'], $student, $rates, $bills, $coverage);
+    // Year status has its own locked version check; publishing another student must
+    // not invalidate this student's unchanged tariff/payment preview.
+    $version=hash('sha256',json_encode([unit_active_id(),(int)$master['id'],(int)$student['student_id'],(int)$student['placement_id'],$student['kelas_rombel_snapshot'],$periods],JSON_THROW_ON_ERROR));
+    return ['student_id'=>(int)$student['student_id'],'placement_id'=>(int)$student['placement_id'],'nis'=>(string)$student['no_induk'],
+        'name'=>$student['NAMA'],'class'=>$student['kelas_rombel_snapshot'],'year'=>$master['label'],'version'=>$version,'periods'=>$periods];
+}
+
+function sct_period_details(mysqli $db,string $year,array $student,array $rates,array $bills,?array $coverage=null,bool $summary=false): array {
     require_once __DIR__.'/legacy_full_read.php';
-    $nis=(string)$student['no_induk'];$year=(string)$master['label'];
+    $nis=(string)$student['no_induk'];
     $base=$student['admission_rate']??(!empty($student['penempatan_asal_id'])?(float)($rates[(int)$student['kelas']]??0):(lop_tariff($db,$nis,$year)??(float)($rates[(int)$student['kelas']]??0)));
     $fallback=spp_net_tariff($base,isset($student['admission_rate'])?0.0:(float)$student['potongan_spp_nominal']);$source=[];
     if(!isset($student['admission_rate'])&&empty($student['penempatan_asal_id'])&&!lb_spp_override($db,$nis,$year))foreach(lb_monthly_plan($db,$nis)['positions'] as $p){
@@ -70,26 +79,28 @@ function sct_context(mysqli $db,array $master,array $student,array $rates,array 
     $calendar=spp_academic_periods($year);
     $coverage??=lful_monthly_coverage_snapshot($db,[$nis],'spp',array_map(static fn($p)=>$p['tahun'].'-'.$p['bulan'],$calendar));
     $periods=[];
+    [$first,$last]=unit_level_bounds();
+    $eligible=(int)($student['is_active']??0)===1&&(int)$student['kelas']>=$first&&(int)$student['kelas']<=$last;
     foreach($calendar as $period){
         $key=$period['tahun'].'-'.$period['bulan'];$bill=$bills[$nis][$key]??null;$rule=sct_rule($db,$nis,$period['bulan'],$period['tahun']);
         $default=isset($source[$key])?spp_net_tariff($source[$key]['gross']/100,$source[$key]['discount']/100):$fallback;
-        $rate=sct_period_rate($db,$nis,$period['bulan'],$period['tahun'],$default);
+        $rate=$rule ? (float)$rule['nominal_akhir'] : $default['net'];
         $paid=($bill&&(int)$bill['allocated']===1)||lb_spp_credit($db,$nis,$period['bulan'],$period['tahun'])>.001;
         $legacyCovered=isset($coverage['coverage'][(int)$student['student_id']]['spp'][$key]);
         $blocked=$legacyCovered||!empty($student['spp_covered_by_psb'])||($bill&&!in_array($bill['status'],['open','waived'],true));
-        [$first,$last]=unit_level_bounds();$eligible=(int)($student['is_active']??0)===1&&(int)$student['kelas']>=$first&&(int)$student['kelas']<=$last;
+        if ($summary) {
+            $preserved = $bill && ($paid || $blocked);
+            $periods[$period['bulan']] = [$preserved ? (float)$bill['nominal_tagihan'] : $rate, $rule ? ($preserved ? 2 : 1) : 0];
+            continue;
+        }
         $periods[]=['period'=>$key,'month'=>$period['bulan'],'year'=>$period['tahun'],'label'=>$period['label'],
-            'default'=>$default,'rate'=>$rate['net'],'custom'=>$rule!==null,'revision'=>(int)($rule['revision']??0),
+            'default'=>$default,'rate'=>$rate,'custom'=>$rule!==null,'revision'=>(int)($rule['revision']??0),
             'bill_id'=>(int)($bill['id']??0),'before'=>$bill?(float)$bill['nominal_tagihan']:null,
             'locked'=>(bool)($paid||$blocked),'status'=>$bill['status']??null,
             'can_publish'=>!$bill&&!$paid&&!$blocked&&$eligible,
             'note'=>$paid?'Pembayaran/kredit dipertahankan':($legacyCovered?'Histori Legacy dipertahankan':($blocked?'Status tagihan dipertahankan':($bill?'Dapat diperbarui':($eligible?'Akan diterbitkan':'Siswa tidak memenuhi syarat penerbitan'))))];
     }
-    // Year status has its own locked version check; publishing another student must
-    // not invalidate this student's unchanged tariff/payment preview.
-    $version=hash('sha256',json_encode([unit_active_id(),(int)$master['id'],(int)$student['student_id'],(int)$student['placement_id'],$student['kelas_rombel_snapshot'],$periods],JSON_THROW_ON_ERROR));
-    return ['student_id'=>(int)$student['student_id'],'placement_id'=>(int)$student['placement_id'],'nis'=>$nis,
-        'name'=>$student['NAMA'],'class'=>$student['kelas_rombel_snapshot'],'year'=>$year,'version'=>$version,'periods'=>$periods];
+    return $periods;
 }
 
 function sct_admission_row(array $plan,array $student,?array $placement): array {
@@ -110,7 +121,7 @@ function sct_context_for_student(mysqli $db,int $masterId,int $studentId): array
     $yearId=(int)$master['tahun_ajaran_id'];$s->bind_param('ii',$studentId,$yearId);$s->execute();$student=$s->get_result()->fetch_assoc();$s->close();
     $admission=sct_admission_student($db,$studentId,$yearId);
     if($admission)$student=$student?array_merge($student,['admission_rate'=>$admission['admission_rate'],'rencana_masuk_id'=>$admission['rencana_masuk_id']]):$admission;
-    if(!$student){require_once __DIR__.'/spp_advance.php';$student=spa_roster($db,$master['label'])[$studentId]??null;}
+    if(!$student){require_once __DIR__.'/spp_advance.php';$evidence=null;$student=spa_roster($db,$master['label'],$evidence,$studentId)[$studentId]??null;}
     if(!$student)throw new DomainException('Penempatan siswa tidak ditemukan.');
     $student['penempatan_asal_id']=$student['penempatan_asal_id']??hp_one($db,'SELECT penempatan_asal_id FROM tagihan_spp WHERE no_induk=? AND tahun_ajaran_id=? AND penempatan_asal_id IS NOT NULL LIMIT 1',[$student['no_induk'],$yearId])['penempatan_asal_id']??null;
     return sct_context($db,$master,$student,spp_master_rates($db,$masterId),sct_bill_map($db,$masterId,false,(string)$student['no_induk']));
@@ -139,12 +150,13 @@ function sct_save(mysqli $db,int $masterId,int $studentId,string $start,?string 
     $reason=trim($reason);if(mb_strlen($reason)<5||mb_strlen($reason)>255)throw new DomainException('Isi alasan perubahan 5–255 karakter.');
     $s=$db->prepare('SELECT id,NO_INDUK FROM siswa WHERE id=?');$s->bind_param('i',$studentId);$s->execute();$identity=$s->get_result()->fetch_assoc();$s->close();
     if(!$identity)throw new DomainException('Siswa tidak ditemukan dalam unit ini.');
-    $nis=$identity['NO_INDUK'];$s=$db->prepare('SELECT id FROM siswa WHERE NO_INDUK=? FOR UPDATE');$s->bind_param('s',$nis);$s->execute();$s->get_result()->fetch_all();$s->close();
+    $nis=$identity['NO_INDUK'];$s=$db->prepare('SELECT legacy_pending FROM siswa WHERE NO_INDUK=? FOR UPDATE');$s->bind_param('s',$nis);$s->execute();$lockedStudent=$s->get_result()->fetch_assoc();$s->close();
+    if(!$lockedStudent || (int)$lockedStudent['legacy_pending'])throw new DomainException('Selesaikan aktivasi siswa Legacy sebelum mengubah tarif.');
     $s=$db->prepare("SELECT s.id student_id,s.NAMA,s.is_active,s.potongan_spp_nominal,p.id placement_id,p.tahun_ajaran_id,p.no_induk,p.kelas,p.master_kelas_id,p.kelas_rombel_snapshot,p.spp_covered_by_psb FROM siswa s JOIN siswa_tahun_ajaran p ON p.no_induk=s.NO_INDUK AND p.unit_id=s.unit_id WHERE s.id=? AND p.tahun_ajaran_id=? AND p.status<>'dibatalkan' FOR UPDATE");
     $yearId=(int)$master['tahun_ajaran_id'];$s->bind_param('ii',$studentId,$yearId);$s->execute();$student=$s->get_result()->fetch_assoc();$s->close();
     $admission=sct_admission_student($db,$studentId,$yearId);
     if($admission)$student=$student?array_merge($student,['admission_rate'=>$admission['admission_rate'],'rencana_masuk_id'=>$admission['rencana_masuk_id']]):$admission;
-    if(!$student){require_once __DIR__.'/spp_advance.php';$student=spa_roster($db,$master['label'])[$studentId]??null;}
+    if(!$student){require_once __DIR__.'/spp_advance.php';$evidence=null;$student=spa_roster($db,$master['label'],$evidence,$studentId)[$studentId]??null;}
     if(!$student)throw new DomainException('Penempatan siswa tidak sesuai tahun ajaran ini.');
     $student['penempatan_asal_id']=$student['penempatan_asal_id']??hp_one($db,'SELECT penempatan_asal_id FROM tagihan_spp WHERE no_induk=? AND tahun_ajaran_id=? AND penempatan_asal_id IS NOT NULL LIMIT 1',[$student['no_induk'],$yearId])['penempatan_asal_id']??null;
     if($amount===null&&$admission)$amount=(string)$admission['admission_rate'];

@@ -27,7 +27,7 @@ const base = 'http://127.0.0.1:58250';
           assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
           const dimensions = await page.evaluate(() => ({ width: innerWidth, scroll: document.documentElement.scrollWidth }));
           assert(dimensions.scroll <= dimensions.width + 2, `${label} overflow`);
-          if (label === 'payments') assert.equal(await page.locator('[data-payment-record]').count(), 10);
+          if (label === 'payments') assert.equal(await page.locator('[data-payment-record]').count(), 25);
           await page.screenshot({ path: `${root}/final-${label}-${unit}-${theme}-${width}.png`, animations: 'disabled' });
           results.push({ unit, palette, theme, width, label });
         }

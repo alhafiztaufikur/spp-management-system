@@ -35,16 +35,19 @@ $executionActorId = null;
 if ($aksi === 'otorisasi_setujui') {
     if (!unit_is_super()) { http_response_code(403); exit('Hanya Super Admin yang dapat memberi keputusan otorisasi.'); }
     requireRole(['super_admin']);
-    $token = (string)($_POST['csrf_token'] ?? '');
-    if ($_SERVER['REQUEST_METHOD'] !== 'POST' || empty($_SESSION['csrf_transaction_authorization']) || !hash_equals($_SESSION['csrf_transaction_authorization'], $token)) {
+    $token = $_POST['csrf_token'] ?? null;
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !is_string($token) || empty($_SESSION['csrf_transaction_authorization']) || !hash_equals($_SESSION['csrf_transaction_authorization'], $token)) {
         $_SESSION['flash'] = ['type' => 'error', 'msg' => 'Permintaan persetujuan tidak valid atau sesi telah kedaluwarsa.'];
         header('Location: ../otorisasi_transaksi.php');
         exit;
     }
-    $authorizationRequestId = (int)($_POST['request_id'] ?? 0);
+    $authorizationRequestId = filter_var($_POST['request_id'] ?? null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
     $authorizationApproverId = (int)($_SESSION['admin_id'] ?? 0);
-    $authorizationDecisionNote = trim((string)($_POST['decision_note'] ?? ''));
     try {
+        $note = $_POST['decision_note'] ?? '';
+        if(!$authorizationRequestId||!is_string($note))throw new RuntimeException('Permintaan persetujuan tidak valid.');
+        $authorizationDecisionNote=trim($note);
+        if(mb_strlen($authorizationDecisionNote)>1000)throw new RuntimeException('Catatan keputusan maksimal 1000 karakter.');
         $authorizationRequest = transaction_authorization_find($koneksi, $authorizationRequestId);
         if (!$authorizationRequest || $authorizationRequest['status'] !== 'pending') throw new RuntimeException('Permintaan otorisasi tidak ditemukan atau sudah diproses.');
         transaction_authorization_assert_super($koneksi, $authorizationApproverId);
@@ -1243,6 +1246,7 @@ if ($aksi === 'hapus') {
             $authorizationRequest ? 'applied:' . $authorizationRequestId : 'delete:' . $id,
             $authorizationRequestId ?: null, $authorizationDecisionNote);
         $koneksi->commit();
+        $returnUrl = payment_return_url($returnContext,$id,false);
         $_SESSION['flash'] = ['type' => 'success', 'msg' => $authorizationRequest ? 'Permintaan disetujui dan transaksi berhasil dihapus.' : 'Data pembayaran berhasil dihapus!'];
     } catch (Throwable $e) {
         $koneksi->rollback();

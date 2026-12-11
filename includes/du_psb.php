@@ -27,14 +27,16 @@ function du_psb_decision(array $p,string $year,bool $bill=false,bool $evidence=f
 }
 function du_psb_invalidate(mysqli $db): void {foreach(array_keys($GLOBALS['du_psb_states']??[]) as $key)if(str_starts_with($key,$db->thread_id.':'))unset($GLOBALS['du_psb_states'][$key]);}
 /** Read-only shared model; no tariff, placement, bill, or audit is created on GET. */
-function du_psb_states(mysqli $db,string $year,bool $refresh=false,bool $includeUnapplied=false,?string $onlyStudent=null): array {
+function du_psb_states(mysqli $db,string $year,bool $refresh=false,bool $includeUnapplied=false,?string $onlyStudent=null,bool $savedOnly=false): array {
     if(!du_psb_schema_ready($db))return [];
     $key=$db->thread_id.':'.(int)($GLOBALS['app_unit_id']??unit_active_id()).':'.$year.':'.(int)$includeUnapplied;
     if ($onlyStudent !== null) $key .= ':student:'.$onlyStudent;
+    if ($savedOnly) $key .= ':saved';
     if($refresh)unset($GLOBALS['du_psb_states'][$key]);if(isset($GLOBALS['du_psb_states'][$key]))return $GLOBALS['du_psb_states'][$key];
-    $placementArgs = [$year,max('2026/2027',du_current_academic_year())];
+    $coverage = $savedOnly ? 'p.du_covered_by_psb=1' : "(p.du_covered_by_psb=1 OR (y.label>=? AND y.status<>'closed' AND p.status='aktif' AND s.is_active=1))";
+    $placementArgs = $savedOnly ? [$year] : [$year,max('2026/2027',du_current_academic_year())];
     if ($onlyStudent !== null) $placementArgs[] = $onlyStudent;
-    $placements=hp_rows($db,"SELECT p.*,y.label,y.status year_status,s.id student_id,s.NAMA,s.NO_induk_diknas,s.is_active,s.DAFTAR_ULANG,s.potong_du,s.tot_du FROM siswa_tahun_ajaran p JOIN tahun_ajaran y ON y.id=p.tahun_ajaran_id AND y.unit_id=p.unit_id JOIN siswa s ON s.NO_INDUK=p.no_induk AND s.unit_id=p.unit_id WHERE y.label=? AND ((p.unit_id=1 AND p.kelas='1') OR (p.unit_id=2 AND p.kelas='7') OR (p.unit_id=3 AND p.kelas='10')) AND (p.du_covered_by_psb=1 OR (y.label>=? AND y.status<>'closed' AND p.status='aktif' AND s.is_active=1))".($onlyStudent!==null?' AND p.no_induk=?':''),$placementArgs);
+    $placements=hp_rows($db,"SELECT p.*,y.label,y.status year_status,s.id student_id,s.NAMA,s.NO_induk_diknas,s.is_active,s.DAFTAR_ULANG,s.potong_du,s.tot_du FROM siswa_tahun_ajaran p JOIN tahun_ajaran y ON y.id=p.tahun_ajaran_id AND y.unit_id=p.unit_id JOIN siswa s ON s.NO_INDUK=p.no_induk AND s.unit_id=p.unit_id WHERE y.label=? AND ((p.unit_id=1 AND p.kelas='1') OR (p.unit_id=2 AND p.kelas='7') OR (p.unit_id=3 AND p.kelas='10')) AND $coverage".($onlyStudent!==null?' AND p.no_induk=?':''),$placementArgs);
     if(!$placements)return $GLOBALS['du_psb_states'][$key]=[];
     // Only these first-grade students can affect this decision. Historical DU
     // evidence for other grades must not force a scan of the whole archive.
@@ -67,7 +69,13 @@ function du_psb_state(mysqli $db,string $nis,string $year,?int $unit=null,bool $
 /** Caller owns the existing transaction; snapshot plus audit are written together. */
 function du_psb_reconcile(mysqli $db,string $year,int $actor,?int $placementId=null): array {
     $out=['covered_psb'=>0,'conflicts'=>0,'changes'=>0];if(!du_psb_schema_ready($db))return $out;
-    foreach(du_psb_states($db,$year,true,true) as $state){
+    $nis = null;
+    if ($placementId !== null) {
+        $placement = hp_one($db, 'SELECT no_induk,unit_id,kelas FROM siswa_tahun_ajaran WHERE id=?', [$placementId]);
+        if (!$placement || !du_psb_initial_grade((int)$placement['unit_id'], $placement['kelas'])) return $out;
+        $nis = (string)$placement['no_induk'];
+    }
+    foreach(du_psb_states($db,$year,true,true,onlyStudent:$nis) as $state){
         if($placementId!==null&&(int)$state['placement']['id']!==$placementId)continue;
         if($state['conflict']){$out['conflicts']++;continue;}if(!$state['covered_psb'])continue;$out['covered_psb']++;$p=$state['placement'];
         if(!empty($p['du_covered_by_psb']))continue;

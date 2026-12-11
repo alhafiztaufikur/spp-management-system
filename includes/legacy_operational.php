@@ -181,7 +181,35 @@ function lop_simulate(mysqli $db,string $id,bool $persist=true): array {
     return $result+$plan+['manifest'=>$manifest,'cutoff'=>$cutoff,'year'=>$year,'config'=>$cfg,'new_masters'=>$proposals];
 }
 function lop_working_digest(mysqli $db,string $batch): string {
-    require_once __DIR__.'/history_performance.php';$hash=hash_init('sha256');foreach(['owners','payments','journals','accounts','obligations','tariffs'] as $kind){$s=$kind==='owners'?'SELECT * FROM legacy_op_owners WHERE batch_id=? ORDER BY id':($kind==='payments'||$kind==='journals'?"SELECT * FROM legacy_op_$kind WHERE batch_id=? ORDER BY id":"SELECT a.* FROM legacy_op_$kind a JOIN legacy_op_owners o ON o.id=a.owner_id AND o.unit_id=a.unit_id WHERE o.batch_id=? ORDER BY a.id");foreach(lf_stream_rows($db,hp_sql($db,$s,true),[$batch]) as $row)hash_update($hash,lf_json($row));}return hash_final($hash);
+    require_once __DIR__.'/history_performance.php';
+    $hash=hash_init('sha256');
+    foreach(['owners','payments','journals','accounts','obligations','tariffs'] as $kind){
+        $sql=in_array($kind,['owners','payments','journals'],true)
+            ?"SELECT * FROM legacy_op_$kind WHERE batch_id=? ORDER BY id"
+            :"SELECT a.* FROM legacy_op_$kind a JOIN legacy_op_owners o ON o.id=a.owner_id AND o.unit_id=a.unit_id WHERE o.batch_id=? ORDER BY a.id";
+        $stmt=$db->prepare(hp_sql($db,$sql,true));
+        try{
+            $stmt->bind_param('s',$batch);
+            $stmt->execute();
+            $metadata=$stmt->result_metadata();
+            $row=[];$bound=[];
+            foreach($metadata->fetch_fields() as $field){
+                $row[$field->name]=null;
+                $bound[]=&$row[$field->name];
+            }
+            $metadata->free();
+            $stmt->bind_result(...$bound);
+            // Hash the row before the next fetch overwrites the bound values.
+            while($stmt->fetch())hash_update($hash,lf_json($row));
+        }finally{$stmt->close();}
+    }
+    return hash_final($hash);
+}
+
+/** The caller holds the batch row lock within the same transaction. */
+function lop_refresh_bank_digest(mysqli $db,string $batch): void {
+    $digest=lop_working_digest($db,$batch);
+    lf_query($db,"UPDATE legacy_full_batches SET manifest=JSON_SET(manifest,'$.working_digest',?) WHERE id=?",[$digest,$batch]);
 }
 function lop_native_digest(mysqli $db): string {
     $hash=hash_init('sha256');foreach(['siswa','siswa_tahun_ajaran','bayar','bayar_du','bayar_biaya_lain','transaksi_m','transaksi_k','tabungan','tagihan_spp','tagihan_komite','tagihan_daftar_ulang','tagihan_biaya_lain'] as $table){hash_update($hash,$table);foreach(lf_iter_rows($db,"SELECT * FROM $table ORDER BY id") as $row)hash_update($hash,lf_json($row));}return hash_final($hash);

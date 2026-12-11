@@ -417,6 +417,15 @@ unset($_SESSION['payment_draft']);
   <script src="../assets/js/other_fee_picker.js?v=<?= filemtime(__DIR__ . "/../assets/js/other_fee_picker.js") ?>"></script>
   <script src="../assets/js/student_payment_history.js?v=<?= filemtime(__DIR__ . '/../assets/js/student_payment_history.js') ?>"></script>
   <script src="../assets/js/app.js?v=<?= filemtime(__DIR__ . '/../assets/js/app.js') ?>"></script>
+  <script>
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden || !matchMedia('(min-width: 1024px)').matches) return;
+      const student = selectedStudentOption();
+      if (student?.dataset.nis && student.dataset.paymentDetailsReady === '1') {
+        refreshBiayaLainBillsFromServer(student.dataset.nis, true);
+      }
+    });
+  </script>
   <?php if ($periodEnabled): ?><script src="../assets/js/payment_period.js?v=<?= filemtime(__DIR__.'/../assets/js/payment_period.js') ?>"></script><?php endif; ?>
   <?php if ($inputPaymentSaved): ?><script src="../assets/js/payment_saved_feedback.js?v=<?= filemtime(__DIR__.'/../assets/js/payment_saved_feedback.js') ?>"></script><?php endif; ?>
 </body>

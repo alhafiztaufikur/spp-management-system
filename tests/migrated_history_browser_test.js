@@ -9,9 +9,9 @@ for(const [name,exe] of [['chromium109','C:/laragon/backups/spp-management-syste
  await ctx.addCookies([{name:'PHPSESSID',value:c.sessions[u],url:'http://127.0.0.1:58250'}]);
  for(const [theme,width] of [['light',1366],['dark',390]]){
   await page.setViewportSize({width,height:900});await page.addInitScript(t=>localStorage.setItem('spp_theme',t),theme);
-  const res=await page.goto('http://127.0.0.1:58250/pembayaran/lihat.php?tanggal_awal=2026-10-01&tanggal_akhir=2026-10-20',{waitUntil:'domcontentloaded',timeout:180000});assert.equal(res.status(),200);assert.equal(await page.locator('[data-payment-record]').count(),10);assert((await page.locator('.ph-panel-heading').first().innerText()).includes('dari '+n+' transaksi'));assert.equal(await page.locator('html').getAttribute('data-palette'),palette);
+  const res=await page.goto('http://127.0.0.1:58250/pembayaran/lihat.php?tanggal_awal=2026-10-01&tanggal_akhir=2026-10-20',{waitUntil:'domcontentloaded',timeout:180000});assert.equal(res.status(),200);assert.equal(await page.locator('[data-payment-record]').count(),25);assert((await page.locator('.ph-panel-heading').first().innerText()).includes('dari '+n+' transaksi'));assert.equal(await page.locator('html').getAttribute('data-palette'),palette);
   const size=await page.evaluate(()=>({w:innerWidth,s:document.documentElement.scrollWidth}));assert(size.s<=size.w+2,'Overflow '+JSON.stringify({name,u,theme,...size}));await page.locator('[data-payment-record]').nth(1).click();await page.waitForFunction(()=>document.querySelector('[data-payment-detail]')?.getAttribute('aria-busy')!=='true');assert((await page.locator('[data-payment-detail]').innerText()).includes('Histori Legacy'));
-  await page.screenshot({path:path.join(root,`history-${name}-${u}-${theme}-${width}.png`),fullPage:false});results.push({browser:name,version:browser.version(),unit:u,theme,width,rows:10});console.log('PASS',name,u,theme,width);
+  await page.screenshot({path:path.join(root,`history-${name}-${u}-${theme}-${width}.png`),fullPage:false});results.push({browser:name,version:browser.version(),unit:u,theme,width,rows:25});console.log('PASS',name,u,theme,width);
  }
  }
  await ctx.addCookies([{name:'PHPSESSID',value:c.sessions[3],url:'http://127.0.0.1:58250'}]);
