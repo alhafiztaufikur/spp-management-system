@@ -4,6 +4,7 @@ require_once __DIR__.'/legacy_du.php';
 require_once __DIR__.'/legacy_billing_reconstruction.php';
 require_once __DIR__.'/legacy_alumni_du_psb.php';
 require_once __DIR__.'/legacy_operational.php';
+require_once __DIR__.'/legacy_alumni_du_evidence.php';
 
 function legacy_alumni_du_recap_matches_credit(array $rows, int $grade, int $credit): bool {
     return $credit > 0 && array_unique(array_column($rows,'grade')) === [(string)$grade]
@@ -61,7 +62,8 @@ function legacy_alumni_du_cohort_grade(
     return null;
 }
 
-function legacy_alumni_du_plan(mysqli $db): array {
+/** Collect evidence gaps separately so they cannot enter the list of billable positions. */
+function legacy_alumni_du_plan(mysqli $db, ?array &$evidenceMissing = null): array {
     $billing = lb_cache($db, refresh: true);
     $alumni = array_column(hp_rows($db, "SELECT o.id,m.graduation_year
         FROM legacy_op_owners o JOIN siswa s ON s.id=o.student_id AND s.unit_id=o.unit_id
@@ -107,6 +109,7 @@ function legacy_alumni_du_plan(mysqli $db): array {
         $years = array_fill_keys(array_keys($placements[$nis] ?? []), true);
         $years += $recapsByYear;
         $years += $billing['paid'][$owner['id']]['du'] ?? [];
+        $monthlyEvidence = $evidenceMissing === null ? [] : legacy_alumni_du_monthly_evidence($billing['paid'][$owner['id']] ?? []);
         ksort($years);
         foreach (array_keys($years) as $year) {
             if (lma_year((string)$year) === '' || $year >= $current || isset($blocked[$nis][$year])) continue;
@@ -127,7 +130,17 @@ function legacy_alumni_du_plan(mysqli $db): array {
                 $plan[] = $position + ['grade'=>$coveredGrade,'covered_psb'=>true,'coverage_saved'=>$savedGrade!==null,'reason'=>null];
                 continue;
             }
-            if (!$recap && !$detail && empty($personal['known'])) continue;
+            if (!$recap && !$detail && empty($personal['known'])) {
+                if ($evidenceMissing !== null) {
+                    $evidenceMissing[] = [
+                        'unit_id'=>(int)$owner['unit_id'], 'source_id'=>$source, 'student_id'=>(int)$owner['student_id'],
+                        'source_nis'=>$owner['source_identity'], 'nis'=>$nis, 'year'=>$year,
+                        'placement_id'=>isset($placement['id'])?(int)$placement['id']:null,
+                        'placement_grade'=>$placement['kelas']??null, 'monthly_receipts'=>$monthlyEvidence[$year]??[],
+                    ];
+                }
+                continue;
+            }
 
             $recapGrade = count($grades) === 1 ? reset($grades) : null;
             $grade = (int)($placement['kelas'] ?? $recapGrade ?? ($personal['grade'] ?? 0));
@@ -204,8 +217,11 @@ function legacy_alumni_du_plan(mysqli $db): array {
 }
 
 function legacy_alumni_du_apply(mysqli $db, int $actor): array {
-    $plan = legacy_alumni_du_plan($db);
-    $result = ['changes'=>0,'bills_created'=>0,'settled_recorded'=>0,'covered_psb'=>0,'coverage_recorded'=>0,'remaining_cents'=>0,'years'=>[],'exceptions'=>[]];
+    $evidenceMissing = [];
+    $plan = legacy_alumni_du_plan($db, $evidenceMissing);
+    $diagnostics = legacy_alumni_du_diagnostics($db, $evidenceMissing);
+    $result = ['changes'=>0,'bills_created'=>0,'settled_recorded'=>0,'covered_psb'=>0,'coverage_recorded'=>0,'remaining_cents'=>0,
+        'years'=>[],'exceptions'=>[],'du_evidence_missing'=>legacy_alumni_du_evidence_summary($diagnostics)];
     $batches = [];
     foreach ($plan as $row) {
         ['owner'=>$owner,'year'=>$year,'placement'=>$placement] = $row;

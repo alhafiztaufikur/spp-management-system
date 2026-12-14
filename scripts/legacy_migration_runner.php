@@ -6,11 +6,12 @@ if($memoryLimit!=='-1'){
     $memoryUnits=['g'=>1073741824,'m'=>1048576,'k'=>1024];
     if((int)$memoryLimit*($memoryUnits[strtolower(substr($memoryLimit,-1))]??1)<1536*1048576)ini_set('memory_limit','1536M');
 }
-$options=getopt('',['source:','batch:','unit:','database:','port:','actor:','mode:','backup-proof:','output:','settings:','du-year:','components:']);
+$options=getopt('',['source:','batch:','unit:','database:','port:','actor:','mode:','backup-proof:','output:','settings:','du-year:','components:','alumni-evidence-output:']);
 $components=$options['components']??'all';if(!in_array($components,['all','other_fees','savings','alumni_arrears'],true))throw new InvalidArgumentException('Komponen runner tidak valid.');
 if($components==='alumni_arrears'&&(isset($options['source'])||isset($options['settings'])||isset($options['du-year'])))throw new InvalidArgumentException('Gunakan arsip terpasang untuk tagihan historis alumni.');
 $mode=$options['mode']??'preview';$database=$options['database']??'';$port=(int)($options['port']??3306);$unit=(int)($options['unit']??0);
-if(!in_array($mode,['preview','apply','verify'],true)||!preg_match('/^db_spp(?:_[a-z0-9_]+)?$/D',$database)||($unit&&!in_array($unit,[1,2,3],true))||$port<1||$port>65535)throw new InvalidArgumentException('Gunakan --database=db_spp_test2 --unit=1|2|3 --mode=preview|apply|verify [--port=3306].');
+if(!in_array($mode,['preview','apply','verify','report'],true)||!preg_match('/^db_spp(?:_[a-z0-9_]+)?$/D',$database)||($unit&&!in_array($unit,[1,2,3],true))||$port<1||$port>65535)throw new InvalidArgumentException('Gunakan --database=db_spp_test2 --unit=1|2|3 --mode=preview|apply|verify|report [--port=3306].');
+if(($mode==='report'&&$components!=='alumni_arrears')||(isset($options['alumni-evidence-output'])&&$mode!=='report'))throw new InvalidArgumentException('Laporan bukti privat memakai --components=alumni_arrears --mode=report.');
 putenv('SPP_DB_HOST=127.0.0.1');putenv('SPP_DB_NAME='.$database);putenv('SPP_DB_PORT='.$port);
 $_SESSION=['admin_id'=>(int)($options['actor']??1),'admin_role'=>'super_admin','active_unit_id'=>$unit?:1];
 require __DIR__.'/../koneksi.php';require_once __DIR__.'/../includes/legacy_billing_reconstruction.php';require_once __DIR__.'/../includes/legacy_migration_verification.php';
@@ -82,6 +83,43 @@ if(isset($options['source'])){
 if(isset($options['batch'])){
     $batch=lf_one($db,'SELECT id,unit_id,state FROM legacy_full_batches_data WHERE id=?',[$options['batch']]);
     if(!$batch||$batch['state']!=='completed'||($unit&&(int)$batch['unit_id']!==$unit))throw new RuntimeException('Batch/unit belum selesai atau tidak sesuai.');$unit=(int)$batch['unit_id'];
+}
+if ($mode === 'report') {
+    $details = [];
+    $report['stages'] = ['alumni_du_evidence_read'];
+    $evidenceFile = isset($options['alumni-evidence-output'])
+        ? legacy_alumni_du_private_output($options['alumni-evidence-output'], $options['output'] ?? null) : null;
+    $db->begin_transaction(MYSQLI_TRANS_START_READ_ONLY | MYSQLI_TRANS_START_WITH_CONSISTENT_SNAPSHOT);
+    try {
+        foreach ($unit ? [$unit] : [1,2,3] as $u) {
+            $_SESSION['active_unit_id'] = $u;
+            unit_set_context($db, $u);
+            lop_actor($db, $actor, $u);
+            $missing = [];
+            legacy_alumni_du_plan($db, $missing);
+            $diagnostics = legacy_alumni_du_diagnostics($db, $missing);
+            $report['units'][$u] = ['du_evidence_missing'=>legacy_alumni_du_evidence_summary($diagnostics)];
+            if ($evidenceFile !== null) $details[$u] = $diagnostics;
+        }
+    } finally {
+        $db->rollback();
+    }
+    $json = json_encode($report, JSON_PRETTY_PRINT|JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR).PHP_EOL;
+    if ($evidenceFile !== null) {
+        $content = json_encode(['report'=>$report,'positions'=>$details], JSON_PRETTY_PRINT|JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR).PHP_EOL;
+        $handle = fopen($evidenceFile, 'xb');
+        if (!$handle) throw new RuntimeException('Berkas bukti privat baru tidak dapat dibuat.');
+        try {
+            if (fwrite($handle, $content)!==strlen($content)) throw new RuntimeException('Berkas bukti privat tidak lengkap.');
+        } finally {
+            fclose($handle);
+        }
+    }
+    if (isset($options['output']) && file_put_contents($options['output'], $json)!==strlen($json)) {
+        throw new RuntimeException('Ringkasan bukti DU tidak dapat disimpan lengkap.');
+    }
+    echo $json;
+    exit(0);
 }
 $access=lful_wait_access(database_access_paths($database,$port),static function(){fwrite(STDERR,"Menunggu akses aplikasi...\n");});
 register_shutdown_function(static fn()=>database_access_release($access));

@@ -95,6 +95,32 @@ yang sama. Hasil memuat jumlah tagihan per tahun dan pengecualian. Status siswa
 dan tahun ajaran tetap berlaku. Penerbitan DU rutin tetap mengikuti kebijakan
 tahun ajaran berjalan dan satu tahun berikutnya.
 
+`units.<unit>.du_evidence_missing` melaporkan jumlah posisi siswa–tahun dengan
+**Bukti DU belum tersedia**, termasuk rincian jumlah per tahun pada `by_year`.
+Posisi ini belum memiliki rekap, rincian penerimaan, atau bukti individual yang
+memadai setelah pemeriksaan cakupan PSB. Hitungannya terpisah dari
+`exceptions`. Status kewajiban tetap belum diketahui dan posisi tersebut
+tidak menambah `changes` atau menghalangi penerapan bukti yang lengkap.
+
+Rincian `by_basis` dan `basis_by_year` membagi jumlah ini menjadi posisi dengan
+penempatan historis, penerimaan SPP/Komite, petunjuk Uang Kegiatan, atau tahun
+yang ikut terbaca dari transaksi umum. Setiap posisi dihitung satu kali.
+Ringkasan `activity` juga mencatat semua posisi yang memiliki petunjuk
+Uang Kegiatan, termasuk yang sudah dihitung di kategori penempatan.
+
+Gunakan mode baca-saja `--mode=report` untuk memeriksa bukti tanpa penguncian
+penerapan. Ringkasan dapat disimpan dengan `--output`. Tambahkan
+`--alumni-evidence-output` dengan nama JSON baru di direktori privat untuk
+menyimpan asal NIS, periode, kelas, dan kunci baris per posisi. Salinan struk
+di tabel referensi tidak dijumlahkan. Pencocokan nominal Uang Kegiatan dengan
+tarif dan rekap tahun berbeda hanya menjadi petunjuk, dengan kelas, penggunaan
+kredit sebelumnya, dan konflik periode tetap dicatat. Laporan ini tidak
+menerbitkan tagihan, menetapkan lunas, atau mengubah klasifikasi penerimaan.
+
+```powershell
+php scripts/legacy_migration_runner.php --database=db_spp --components=alumni_arrears --mode=report --output=C:/private/du-summary.json --alumni-evidence-output=C:/private/du-evidence.json
+```
+
 Rekening tertahan yang belum pernah digunakan dapat disahkan secara eksplisit
 melalui `--components=savings --unit=... --batch=... --settings=PRIVATE_JSON`.
 Objek `savings_fix` memuat `unit_id`, `batch_id`, `identity`, `source_hash`,

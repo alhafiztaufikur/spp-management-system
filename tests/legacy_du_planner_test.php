@@ -56,4 +56,34 @@ dup_check(legacy_alumni_du_cohort_grade(1,'242501123','242501123',2026,'2024/202
 dup_check(legacy_alumni_du_cohort_grade(1,'242501123','242501123',2026,'2024/2025',$twoYearTransfer,['4','5'],[],$nextRecap,['2025/2026'=>430000000])===null,'A two-year transfer with an unexplained payment difference needs evidence');
 dup_check(legacy_alumni_du_recap_matches_credit([['grade'=>'8','amount'=>232000000],['grade'=>'8','amount'=>232000000]],8,232000000),'Duplicate recap rows never multiply the DU payment');
 dup_check(!legacy_alumni_du_recap_matches_credit([['grade'=>'8','amount'=>232000000],['grade'=>'8','amount'=>250000000]],8,232000000),'Contradictory recaps for the same class are excluded');
+
+$activityMain = [['grade'=>'5','amount_cents'=>300000000,'row_key'=>'main','fingerprint'=>'original']];
+$activityReferences = [
+    ['grade'=>'5','amount_cents'=>300000000,'row_key'=>'copy','fingerprint'=>'original'],
+    ['grade'=>'5','amount_cents'=>200000000,'row_key'=>'reference','fingerprint'=>'other'],
+];
+$activityRecaps = [['year'=>'2022/2023','grade'=>'5','amount_cents'=>300000000,'row_key'=>'old-recap']];
+$activityRates = [5=>[['amount_cents'=>300000000,'row_key'=>'tariff']]];
+$activity = legacy_alumni_du_classify_activity($activityMain,[$activityReferences[0]],$activityRecaps,$activityRates,'2024/2025','5');
+dup_check($activity['status']==='possible_settled_year_conflict'&&$activity['activity_cents']===300000000,'Other-year recap is a lead and reference copies never count as more cash');
+$mixedReferences = legacy_alumni_du_classify_activity($activityMain,$activityReferences,$activityRecaps,$activityRates,'2024/2025','5');
+dup_check(array_column($mixedReferences['duplicate_references'],'main_row_key')===['main']&&array_column($mixedReferences['unmatched_references'],'row_key')===['reference']
+    && $mixedReferences['status']==='reference_receipt_review','A competing reference receipt stays separate and requires review');
+$competing = [...$activityRecaps,['year'=>'2022/2023','grade'=>'5','amount_cents'=>200000000,'row_key'=>'conflicting-recap']];
+$conflict = legacy_alumni_du_classify_activity($activityMain,[],$competing,$activityRates,'2024/2025','5');
+dup_check($conflict['status']==='recap_amount_conflict'&&array_column($conflict['conflicting_recaps'],'row_key')===['conflicting-recap'],'A conflicting recap amount is preserved and blocks the settled lead');
+$context=['old-recap'=>[['role'=>'context','opening_credit_cents'=>0]]];
+$selected=['old-recap'=>[['role'=>'selected','opening_credit_cents'=>0]]];
+$postedActivity=['main'=>[['category'=>'biaya_lain:1','cancelled'=>false,'amount_cents'=>300000000]]];
+dup_check(legacy_alumni_du_attach_references($activity,$context,$postedActivity)['status']==='possible_settled_year_conflict','A recap mentioned only as context does not indicate allocation');
+dup_check(legacy_alumni_du_attach_references($activity,$selected,[])['status']==='prior_credit_review','A recap already selected in a different obligation is flagged');
+dup_check(legacy_alumni_du_attach_references($activity,$context,[])['status']==='unposted_receipt_review','A missing operational receipt remains separately flagged');
+dup_check(legacy_alumni_du_attach_references($activity,[],['main'=>[['category'=>'daftar_ulang','cancelled'=>false,'amount_cents'=>300000000]]])['status']==='prior_receipt_review','An archived receipt already classified as DU requires prior-use review');
+dup_check(legacy_alumni_du_classify_activity($activityMain,[],$activityRecaps,$activityRates,'2024/2025','4')['status']==='placement_grade_conflict','A placement grade conflict cannot become a settled candidate');
+$short=$activityMain;
+$short[0]['amount_cents']=100000000;
+dup_check(legacy_alumni_du_classify_activity($short,[],$activityRecaps,$activityRates,'2024/2025','5')['status']==='below_tariff','Activity below the archived rate is only partial evidence');
+$blankRecap=[['year'=>'','grade'=>'5','amount_cents'=>300000000,'row_key'=>'empty-year']];
+dup_check(legacy_alumni_du_classify_activity($activityMain,[],$blankRecap,$activityRates,'2024/2025','5')['status']==='unresolved','Unassigned recap year supplies no linked evidence');
+dup_check(legacy_alumni_du_monthly_evidence(['spp'=>['2023-07'=>25000000,'2024-07'=>0],'du'=>['2024/2025'=>0]])===['2023/2024'=>['spp'=>['2023-07']]],'Only positive SPP or Komite adds monthly period evidence');
 echo "PASS $checks DU planner checks; pure fixtures only.\n";
