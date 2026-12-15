@@ -9,8 +9,8 @@ $csrf = $e($_SESSION['csrf_master_biaya_lain']);
       <thead><tr><th>No</th><th>Nama Biaya</th><th>Nominal</th><th>Jenis</th><th>Status</th><th>Tagihan</th><th>Transaksi</th><th>Aksi</th></tr></thead>
       <tbody>
         <?php if (!$masterRows): ?>
-          <tr><td colspan="8"><div class="empty-state"><p>Tidak ada master pada bagian ini</p>
-            <?php if ($masterTab === 'aktif' && $masterCounts['nonaktif']): ?><span>Lihat tab Nonaktif untuk master yang belum bisa dipakai.</span><?php endif; ?>
+          <tr><td colspan="8"><div class="empty-state"><p><?= $listQuery ? 'Tidak ada master yang cocok dengan filter.' : 'Tidak ada master pada bagian ini' ?></p>
+            <?php if (!$listQuery && $masterTab === 'aktif' && $masterCounts['nonaktif']): ?><span>Lihat tab Nonaktif untuk master yang belum bisa dipakai.</span><?php endif; ?>
           </div></td></tr>
         <?php endif; ?>
         <?php foreach ($masterRows as $index => $item):
@@ -18,14 +18,14 @@ $csrf = $e($_SESSION['csrf_master_biaya_lain']);
             $active = (bool)$item['is_active'];
             $reserved = $item['reserved'] ?? lf_reserved_master($koneksi, $id);
             $deletable = $detailsReady && $item['can_delete'];
-            $actionQuery = ['master_tab'=>$masterTab,'page'=>$masterPage,'edit'=>$id];
+            $actionQuery = ['master_tab'=>$masterTab,'page'=>$masterPage,'edit'=>$id]+$listQuery;
             $historyQuery = ['fee_master_id'=>$id,'all_periods'=>'1'];
             $nominal = $item['jenis_pembayaran']==='input_manual' ? 'Diisi saat bayar' :
                 ($reserved ? 'Per pengesahan' : (!empty($item['legacy_tariff_pending']) ? 'Tarif belum ditetapkan' :
                 'Rp '.ofb_amount_label($item['nominal'])));
             $version = other_fee_master_version($item);
         ?>
-          <tr data-master-id="<?= $id ?>" data-master-version="<?= $version ?>">
+          <tr id="master-biaya-<?= $id ?>" data-master-id="<?= $id ?>" data-master-version="<?= $version ?>"<?= $masterSearch !== '' && $masterTotal === 1 ? ' tabindex="-1" data-master-search-match' : '' ?>>
             <td data-label="No"><?= $offset + $index + 1 ?></td>
             <td data-label="Nama Biaya"><strong><?= unit_record_badge($item) ?><?= $e($item['nama']) ?></strong></td>
             <td data-label="Nominal" class="nominal"><?= $e($nominal) ?></td>
@@ -54,6 +54,7 @@ $csrf = $e($_SESSION['csrf_master_biaya_lain']);
                 <form method="post" action="master_biaya_lain.php" class="fee-row-action">
                   <input type="hidden" name="_operational_unit" value="<?= unit_active_id() ?>">
                   <input type="hidden" name="master_tab" value="<?= $masterTab ?>">
+                  <?php foreach ($listQuery as $key => $value): ?><input type="hidden" name="<?= $key ?>" value="<?= $e($value) ?>"><?php endforeach; ?>
                   <input type="hidden" name="page" value="<?= $masterPage ?>">
                   <input type="hidden" name="csrf_token" value="<?= $csrf ?>">
                   <input type="hidden" name="aksi" value="toggle">
@@ -67,6 +68,7 @@ $csrf = $e($_SESSION['csrf_master_biaya_lain']);
                     <form method="post" action="master_biaya_lain.php" class="fee-row-action" data-dialog-confirm="Hapus master biaya <?= $e($item['nama']) ?>?" data-dialog-tone="danger">
                       <input type="hidden" name="_operational_unit" value="<?= unit_active_id() ?>">
                       <input type="hidden" name="master_tab" value="<?= $masterTab ?>">
+                      <?php foreach ($listQuery as $key => $value): ?><input type="hidden" name="<?= $key ?>" value="<?= $e($value) ?>"><?php endforeach; ?>
                       <input type="hidden" name="page" value="<?= $masterPage ?>">
                       <input type="hidden" name="csrf_token" value="<?= $csrf ?>">
                       <input type="hidden" name="aksi" value="hapus">
@@ -84,6 +86,6 @@ $csrf = $e($_SESSION['csrf_master_biaya_lain']);
       </tbody>
     </table>
   </div>
-  <?php render_pagination('master_biaya_lain.php', ['master_tab'=>$masterTab]+(($_GET['rincian']??null)==='1'?['rincian'=>'1']:[]), $masterPage, $masterPages, $masterTotal, $perPage, 'master biaya', fragment: '#daftar-master-biaya'); ?>
+  <?php render_pagination('master_biaya_lain.php', ['master_tab'=>$masterTab]+$listQuery+(($_GET['rincian']??null)==='1'?['rincian'=>'1']:[]), $masterPage, $masterPages, $masterTotal, $perPage, 'master biaya', fragment: '#daftar-master-biaya'); ?>
   <?php endif; ?>
 </div>

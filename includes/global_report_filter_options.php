@@ -86,7 +86,7 @@ function global_report_filter_student_display(mysqli $db, array $filters): strin
     return $stmt->get_result()->fetch_column() ?: $query;
 }
 
-function global_report_filter_student_options(mysqli $db, array $query, int $unitId): array {
+function global_report_filter_student_options(mysqli $db, array $query, int $unitId, string $template = ''): array {
     $term = is_string($query['q']??null) ? mb_substr(trim($query['q']),0,100) : '';
     if (mb_strlen($term)<2) return [];
     $where = ['s.legacy_pending=0'];
@@ -112,9 +112,14 @@ function global_report_filter_student_options(mysqli $db, array $query, int $uni
     $pattern = '%'.strtr($term,['!'=>'!!','%'=>'!%','_'=>'!_']).'%';
     $where[] = "(s.NO_INDUK LIKE ? ESCAPE '!' OR s.NO_induk_diknas LIKE ? ESCAPE '!' OR s.NAMA LIKE ? ESCAPE '!')";
     array_push($params,$pattern,$pattern,$pattern,$term,$term);
+    $studentSource = 'siswa';
+    if ($template === 'psb' || (in_array($template,['status','per-item'],true) && (array)($query['kategori'] ?? []) === ['psb'])) {
+        require_once __DIR__.'/migrated_history.php';
+        $studentSource = mh_students_source($db);
+    }
     $stmt = $db->prepare("SELECT s.id,s.unit_id,s.NO_INDUK,s.NO_induk_diknas,s.NAMA,s.master_kelas_id,
         COALESCE(NULLIF(mk.tingkat,''),s.KELAS) tingkat,mk.kode_rombel,mk.is_placeholder
-        FROM siswa s LEFT JOIN master_kelas mk ON mk.id=s.master_kelas_id AND mk.unit_id=s.unit_id
+        FROM $studentSource s LEFT JOIN master_kelas mk ON mk.id=s.master_kelas_id AND mk.unit_id=s.unit_id
         WHERE ".implode(' AND ',$where)."
         ORDER BY (s.NO_INDUK=? OR s.NO_induk_diknas=?) DESC,s.NAMA,s.id LIMIT 20");
     $stmt->execute($params);
@@ -131,7 +136,7 @@ function global_report_filter_student_options(mysqli $db, array $query, int $uni
 function global_report_filter_options_response(mysqli $db, string $template, array $query, int $unitId): never {
     $group = $query['filter_group'];
     if ($group === 'student' && !in_array($template,['setoran','kas-tabungan'],true)) {
-        $options = global_report_filter_student_options($db,$query,$unitId);
+        $options = global_report_filter_student_options($db,$query,$unitId,$template);
     } elseif (in_array($group,global_report_filter_groups($template),true)) {
         $options = [];
         foreach (global_report_filter_group_options($db,$template,$group) as $value=>$label) {

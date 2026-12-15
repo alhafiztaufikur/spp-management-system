@@ -67,6 +67,16 @@ if ($aksi === 'otorisasi_setujui') {
     requireRole(['admin', 'kasir']);
 }
 
+if (in_array($aksi, ['input','update'], true) && !$authorizationRequest) {
+    try {
+        $_POST = payment_decode_other_fee_rows($_POST);
+    } catch (DomainException $error) {
+        $_SESSION['flash'] = ['type'=>'error','msg'=>$error->getMessage()];
+        header('Location: '.($aksi === 'update' ? payment_return_edit_url($returnContext,$returnPaymentId) : 'form.php'), true, 303);
+        exit;
+    }
+}
+
 if ($aksi === 'batal_pengajuan') {
     $csrf = $_POST['csrf_token'] ?? null;
     if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !is_string($csrf) || empty($_SESSION['csrf_payment'])
@@ -528,9 +538,9 @@ function collect_biaya_lain(mysqli $koneksi, string $noInduk, int $bayarId = 0, 
 
         $sameBillAsOldLine = $oldLine && (int)$oldLine['tagihan_biaya_lain_id'] === $billId;
         $bill = other_fee_bill_find($koneksi, $billId, $noInduk, true);
-        if (!$bill || ($bill['status'] !== 'open' && !$sameBillAsOldLine)) {
+        if (!$bill || (!$sameBillAsOldLine && ($bill['status'] !== 'open' || !(int)$bill['master_active']))) {
             throw new SppPaymentException(['code'=>'billing_changed','severity'=>'error','title'=>'Tagihan berubah',
-                'message'=>'Tagihan Biaya Lain berubah sejak halaman dibuka. Perbarui tagihan sebelum menyimpan.',
+                'message'=>'Tagihan Biaya Lain berubah atau masternya nonaktif. Muat ulang pilihan sebelum menyimpan.',
                 'target'=>'biaya-lain-list']);
         }
         if (($bill['origin'] ?? '') === 'purchase' && (!$sameBillAsOldLine || other_fee_purchase_mode($bill) === 'input_manual')) {
@@ -799,6 +809,7 @@ if ($aksi === 'input') {
             'Potongan SPP' => $potongan_spp
         ]);
         reject_disabled_payment_savings($legacy_tabungan_input);
+        other_fee_lock_payment_masters($koneksi,$_POST);
         $periodChoice = $_POST['period_choice'] ?? '';
         if ($payment_plan === 'range') {
             if (!$usePublishedSpp || !payment_period_schema_ready($koneksi)) throw new DomainException('Fitur pembayaran Multi Bulan belum tersedia.');
@@ -970,6 +981,7 @@ if ($aksi === 'update') {
 
     payment_activity_begin_transaction($koneksi);
     try {
+        other_fee_lock_payment_masters($koneksi,$_POST);
         if ($authorizationRequest) {
             $lockedRequest = transaction_authorization_find($koneksi, $authorizationRequestId, true);
             if (!$lockedRequest || $lockedRequest['status'] !== 'pending') throw new RuntimeException('Permintaan sudah diproses atau tidak lagi tersedia.');

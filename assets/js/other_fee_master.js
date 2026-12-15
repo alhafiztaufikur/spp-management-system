@@ -6,7 +6,19 @@
   const feedback = panel.querySelector('.fee-usage-feedback');
   const status = document.getElementById('fee-usage-status');
   const retry = document.getElementById('fee-usage-retry');
-  const deleteCount = document.getElementById('fee-delete-count');
+  const feeType = document.getElementById('fee-master-type');
+  feeType?.addEventListener('change', () => feeType.form.requestSubmit());
+  let matchFocused = false;
+
+  function focusSearchMatch() {
+    if (matchFocused || document.readyState !== 'complete' || location.hash !== '#daftar-master-biaya'
+      || !matchMedia('(min-width: 1024px)').matches) return;
+    const row = panel.querySelector('[data-master-search-match]');
+    if (!row) return;
+    matchFocused = true;
+    row.focus({preventScroll: true});
+    row.scrollIntoView({block: 'nearest'});
+  }
 
   async function loadUsage() {
     if (panel.getAttribute('aria-busy') === 'true') return;
@@ -23,7 +35,7 @@
       const body = document.getElementById('fee-master-body');
       const currentRows = Array.from(body.querySelectorAll('[data-master-id]'));
       const incomingRows = Array.from(result.querySelectorAll('[data-master-id]'));
-      if (deleteCount || currentRows.length !== incomingRows.length
+      if (!body.querySelector('table') || currentRows.length !== incomingRows.length
         || currentRows.some((row, index) => row.dataset.masterVersion !== incomingRows[index].dataset.masterVersion)) {
         body.replaceWith(result);
       } else {
@@ -35,11 +47,8 @@
         });
         body.dataset.usageReady = '';
       }
-      if (deleteCount) {
-        deleteCount.textContent = Number(result.dataset.total).toLocaleString('id-ID');
-        deleteCount.hidden = false;
-      }
       feedback.hidden = true;
+      focusSearchMatch();
     } catch {
       status.textContent = 'Rincian pemakaian belum dapat dimuat.';
       retry.hidden = false;
@@ -49,5 +58,6 @@
   }
 
   retry.addEventListener('click', loadUsage);
+  window.addEventListener('load', () => requestAnimationFrame(focusSearchMatch), {once: true});
   if (panel.dataset.loadUsage === '1') requestAnimationFrame(() => requestAnimationFrame(loadUsage));
 })();

@@ -19,7 +19,20 @@ $draft = payment_capture_draft([
 feedback_assert($draft['no_induk'] === '20270001' && $draft['uang_spp'] === '250000', 'Isian pembayaran tidak dipulihkan.');
 feedback_assert($draft['biaya_lain_nominal'] === ['10000', '20000'], 'Rincian Biaya Lain tidak dipulihkan.');
 feedback_assert(!array_key_exists('csrf_token', $draft), 'Token tidak boleh masuk ke draft pembayaran.');
-feedback_assert(count(payment_capture_draft(['biaya_lain_nominal' => array_fill(0, 15, '1')])['biaya_lain_nominal']) === 12, 'Jumlah rincian draft tidak dibatasi.');
+$packedFees = array_fill(0, 260, ['', 'master:1', '125,50', null]);
+$packedFees[259] = ['14', '909', '250,50', 'Keterangan terakhir'];
+$decodedFees = payment_decode_other_fee_rows(['biaya_lain_rows'=>json_encode($packedFees, JSON_THROW_ON_ERROR)]);
+$feeDraft = payment_capture_draft($decodedFees);
+feedback_assert(count($feeDraft['biaya_lain_nominal']) === 260, 'Draft kehilangan rincian setelah batas field PHP.');
+feedback_assert($feeDraft['biaya_lain_detail_id'][259] === '14' && $feeDraft['biaya_lain_tagihan_id'][259] === '909'
+    && $feeDraft['biaya_lain_keterangan'][259] === 'Keterangan terakhir' && !isset($feeDraft['biaya_lain_keterangan'][0]),
+    'Nominal, tagihan, rincian, dan keterangan harus memakai indeks baris yang sama.');
+try {
+    payment_decode_other_fee_rows(['biaya_lain_rows'=>'[["","3",{}]]']);
+    feedback_assert(false, 'Format rincian yang rusak harus ditolak.');
+} catch (DomainException $error) {
+    feedback_assert(str_contains($error->getMessage(), 'Rincian Biaya Lain'), 'Pesan rincian yang rusak harus dapat dipahami.');
+}
 
 $cases = [
     ['Pembayaran Uang PSB melebihi sisa tagihan', 'over_limit', 'psb-input'],

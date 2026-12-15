@@ -13,7 +13,15 @@ const root=process.argv[2];assert(root?.includes('recap_refinements_'));const fi
   await page.locator('#promotion-source-level').selectOption('2');await page.waitForTimeout(350);assert.equal(navigations,0,'Selecting level does not submit');assert(await page.locator('#promotion-context-pending').isVisible());
   await Promise.all([page.waitForURL(url=>url.searchParams.get('source_level')==='2'),page.locator('#promotion-context-form button[type=submit]').click()]);
   await page.locator('.participants-table').waitFor();await page.screenshot({path:root+'/artifacts/participants-desktop.png',fullPage:true});
-  await page.goto(base+'/master_biaya_lain.php?master_tab=hapus');assert.equal(await page.locator('.fee-master-tabs a').count(),3);assert.match(await page.locator('.fee-master-tabs [aria-current=page]').innerText(),/Bisa Dihapus/);
+  await page.goto(base+'/master_biaya_lain.php');
+  assert.equal(await page.locator('.fee-master-tabs a').count(),2);
+  const filter=page.locator('#fee-master-type');
+  assert.deepEqual(await filter.locator('option').allTextContents(),['Semua jenis','Berulang','Tidak Berulang','Input Manual']);
+  await Promise.all([page.waitForURL(url=>url.searchParams.get('fee_type')==='input_manual'),filter.evaluate(select=>{
+   select.value='input_manual';select.dispatchEvent(new Event('change',{bubbles:true}));
+  })]);
+  assert.ok((await page.locator('#fee-master-body [data-master-id] [data-label=Jenis]').allTextContents()).every(type=>type==='Input Manual'));
+  await page.goto(base+'/master_biaya_lain.php?master_tab=hapus&rincian=1');
   assert.equal(await page.locator('.fee-list-panel button.btn-tbl-del:disabled').count(),0);await page.screenshot({path:root+'/artifacts/fee-groups.png',fullPage:true});
   await page.goto(base+'/legacy_correction.php?kind=journal&id='+fixture.samples['1'].id);assert.equal(await page.locator('[name=owner_id]').getAttribute('type'),'hidden');assert.equal(await page.locator('[name=cancelled]').getAttribute('type'),'hidden');
   const amount=page.locator('[name=incoming_display]');await amount.fill('');await amount.pressSequentially('100000');assert.equal(await amount.inputValue(),'100.000');await amount.fill('');await amount.pressSequentially('100000.13');await amount.blur();assert.equal(await amount.inputValue(),'100.000,13');

@@ -48,7 +48,12 @@ function payment_return_edit_url($token, int $id): string
 function payment_edit_draft_save(int $id, $token, ?int $unitId=null): void
 {
     if (!payment_return_entry_for_unit($token, $id, $unitId??unit_active_id())) return;
-    $draft = $_POST;
+    require_once __DIR__.'/payment_form_feedback.php';
+    try {
+        $draft = payment_decode_other_fee_rows($_POST);
+    } catch (DomainException $error) {
+        return;
+    }
     unset($draft['csrf_token'], $draft['aksi'], $draft['id'], $draft['_operational_unit'], $draft['return_context'], $draft['request_key'], $draft['no_induk']);
     foreach(array_keys($draft) as $name)if(str_starts_with((string)$name,'csrf_'))unset($draft[$name]);
     if (!is_string($draft['activity_request_key'] ?? null) || !preg_match('/^[a-f0-9]{32}$/D', $draft['activity_request_key'])) unset($draft['activity_request_key']);

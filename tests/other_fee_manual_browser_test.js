@@ -167,9 +167,10 @@ async function selectValue(locator, value) {
       assert.equal(await masterRows.count(), 25);
       assert.equal(await masterRows.first().locator('td').first().innerText(), '26');
       assert.ok((await masterRows.evaluateAll(rows => rows.map(row => row.dataset.masterId))).every(id => !initialIds.includes(id)));
-      await list.getByRole('link', {name:'Bisa Dihapus'}).click();
-      await list.locator('#fee-delete-count').waitFor({state:'visible'});
-      assert.ok(Number((await list.locator('#fee-delete-count').textContent()).replaceAll('.', '')) >= 2000);
+      await page.goto(base+'/master_biaya_lain.php?master_tab=hapus');
+      const deletable = list.locator('#fee-master-body[data-usage-ready]');
+      await deletable.waitFor();
+      assert.ok(Number(await deletable.getAttribute('data-total')) >= 2000);
 
       const publish = page.locator('#fee-publish-form');
       await selectValue(publish.locator('#fee-publish-master'), String(scale.master));

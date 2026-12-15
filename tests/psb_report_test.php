@@ -1,12 +1,19 @@
 <?php
 /** Read-only equivalence checks on an explicitly selected private audit server. */
-if(PHP_SAPI!=='cli'||!preg_match('/^db_spp_audit_[a-z0-9_]+$/D',(string)getenv('SPP_DB_NAME'))||(int)getenv('SPP_DB_PORT')===3306)exit(1);
+if(PHP_SAPI!=='cli'||(int)getenv('SPP_DB_PORT')===3306)exit(1);
+if(!getenv('SPP_TEST_ISOLATED_INSTANCE')&&!preg_match('/^db_spp_audit_[a-z0-9_]+$/D',(string)getenv('SPP_DB_NAME')))exit(1);
 $_SESSION=['admin_id'=>1,'admin_role'=>'super_admin','active_unit_id'=>1,'admin_nama'=>'Pengujian PSB'];
 require_once __DIR__.'/../koneksi.php';
+if(getenv('SPP_TEST_ISOLATED_INSTANCE')){
+    require_once __DIR__.'/http_form_scope.php';
+    spp_test_assert_database_target($koneksi);
+}
 if(!$expected=getenv('SPP_MIGRATION_TEST_UUID'))throw new RuntimeException('Explicit audit UUID required.');
 if($koneksi->query('SELECT @@server_uuid')->fetch_row()[0]!==$expected)throw new RuntimeException('Wrong audit server.');
 require_once __DIR__.'/../includes/reports.php';
 require_once __DIR__.'/../includes/global_report_matrix.php';
+require_once __DIR__.'/../includes/global_report_filter_options.php';
+require_once __DIR__.'/../includes/migrated_history.php';
 $dir=(string)getenv('SPP_PSB_ARTIFACTS');
 if(!$dir||str_starts_with(strtolower(str_replace('\\','/',$dir)),strtolower(str_replace('\\','/',realpath(__DIR__.'/..')))))throw new RuntimeException('External artifacts directory required.');
 if(!is_dir($dir))mkdir($dir,0700,true);
@@ -41,6 +48,23 @@ try{
             psb_check(psb_positions($actual)===psb_positions($ref),'Filter equivalence, unit '.$unit.' '.json_encode($query));
         }
         $active=report_build($koneksi,'psb',report_filters($koneksi,['template'=>'psb']));
+        $source=mh_students_source($koneksi);
+        $psbClasses=array_column(hp_rows($koneksi,"SELECT id FROM master_kelas WHERE jenis='psb' AND is_active=1"),'id');
+        foreach ($psbClasses as $classId) {
+            $roster=hp_rows($koneksi,"SELECT s.id,s.NO_INDUK FROM $source s
+                JOIN siswa original_student ON original_student.id=s.id AND original_student.unit_id=s.unit_id WHERE s.master_kelas_id=?
+                AND s.is_active=1 AND s.legacy_pending=0 ORDER BY original_student.master_kelas_id IS NOT NULL,s.id",[$classId]);
+            $reported=array_values(array_filter($active['rows'],static fn($row)=>(int)$row['master_kelas_id']===(int)$classId));
+            $reportIds=array_map('intval',array_column($reported,'student_id'));
+            sort($reportIds);
+            $rosterIds=array_map('intval',array_column($roster,'id'));
+            sort($rosterIds);
+            psb_check($reportIds===$rosterIds,'PSB roster differs from Data Siswa.');
+            if (!$roster) continue;
+            $search=['kelas'=>['rombel:'.$classId],'siswa_status'=>'active','q'=>$roster[0]['NO_INDUK']];
+            $suggestions=global_report_filter_student_options($koneksi,$search,$unit,'psb');
+            psb_check(in_array((int)$roster[0]['id'],array_column($suggestions,'id'),true),'PSB student search omits a roster member.');
+        }
         $models[(string)$unit]=['report'=>$active,'totals'=>report_money_totals($active,'psb')];
         file_put_contents($dir.'/model-progress.json',json_encode(['unit'=>$unit,'checks'=>$checks]));
         echo 'PASS unit '.$unit.': '.count($report['rows']).' positions, default/activity/status/class/search filters and category/date isolation'.PHP_EOL;

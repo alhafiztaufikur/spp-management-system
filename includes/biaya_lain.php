@@ -11,6 +11,19 @@ function other_fee_publish_eligible(string $alias = ''): string {
     $prefix = $alias === '' ? '' : $alias.'.';
     return "{$prefix}is_active=1 AND {$prefix}legacy_pending=0 AND {$prefix}KELAS NOT IN ('CUSTOM','OUT')";
 }
+
+function other_fee_publish_students(mysqli $db, string $target = 'all', array $ids = [], bool $lock = false): array {
+    require_once __DIR__.'/migrated_history.php';
+    $source = mh_students_source($db);
+    $filter = $target === 'all' ? '' : ' AND '.($target === 'rombel' ? 's.master_kelas_id' : 's.id').' IN ('.implode(',', $ids).')';
+    $join = $lock ? ' JOIN siswa current_student ON current_student.id=s.id AND current_student.unit_id=s.unit_id' : '';
+    $locking = $lock ? ' FOR UPDATE OF current_student' : '';
+    $sql = "SELECT s.id,s.NO_INDUK,s.NAMA,s.master_kelas_id,s.KELAS,mk.tingkat,mk.kode_rombel,mk.is_placeholder,
+        mk.jenis,mk.nama_custom,mk.legacy_kind,mk.graduation_year FROM $source s$join
+        LEFT JOIN master_kelas mk ON mk.id=s.master_kelas_id AND mk.unit_id=s.unit_id
+        WHERE ".other_fee_publish_eligible('s')."$filter ORDER BY s.id$locking";
+    return $lock ? lf_rows($db, $sql) : hp_rows($db, $sql);
+}
 function other_fee_target_ids(array $ids, string $error): array {
     foreach ($ids as $id) {
         if ((!is_int($id) && !is_string($id)) || !preg_match('/^[1-9][0-9]{0,9}$/D',(string)$id)) {
@@ -36,15 +49,25 @@ function other_fee_publish(mysqli $db,int $masterId,string $target,array $ids,st
         $eligibleClasses = array_filter($requestedClasses, static fn($row) => in_array(class_kind($row), ['reguler','psb'], true));
         if (count($eligibleClasses) !== count($ids)) throw new RuntimeException('Rombel sasaran tidak aktif atau berbeda unit.');
     }
-    $where=$target==='all'?'':(' AND '.($target==='rombel'?'s.master_kelas_id':'s.id').' IN ('.implode(',',$ids).')');
-    $students=$db->query("SELECT s.id,s.NO_INDUK,s.master_kelas_id,s.KELAS,mk.tingkat,mk.kode_rombel,mk.is_placeholder FROM siswa s LEFT JOIN master_kelas mk ON mk.id=s.master_kelas_id AND mk.unit_id=s.unit_id WHERE ".other_fee_publish_eligible('s')."$where ORDER BY s.id FOR UPDATE OF s")->fetch_all(MYSQLI_ASSOC);
+    $students=other_fee_publish_students($db,$target,$ids,true);
+    // Refresh the effective roster after taking the physical student locks.
+    $currentStudents=other_fee_publish_students($db,$target,$ids);
+    if ($students !== $currentStudents) throw new RuntimeException('Sasaran siswa berubah sejak pratinjau. Muat ulang dan tinjau kembali.');
     if(!$students)throw new RuntimeException('Tidak ada siswa aktif yang sesuai sasaran.');
     if($expectedStudents!==null){$expectedIds=other_fee_target_ids($expectedStudents,'Pratinjau sasaran tidak valid.');sort($expectedIds);$actualIds=array_map('intval',array_column($students,'id'));sort($actualIds);if($actualIds!==$expectedIds)throw new RuntimeException('Sasaran siswa berubah sejak pratinjau. Muat ulang dan tinjau kembali.');}
     if($target==='siswa'&&count($students)!==count($ids))throw new RuntimeException('Siswa sasaran berubah atau berada di unit lain.');
 
-    $existing = array_fill_keys(array_column(lf_rows($db, "SELECT no_induk FROM tagihan_biaya_lain
-        WHERE master_biaya_lain_id=? AND occurrence_key='once' FOR UPDATE", [$masterId]), 'no_induk'), true);
+    $existing = array_column(lf_rows($db, "SELECT id,no_induk,status,nominal_tagihan FROM tagihan_biaya_lain
+        WHERE master_biaya_lain_id=? AND occurrence_key='once' FOR UPDATE", [$masterId]), null, 'no_induk');
     $newStudents = array_values(array_filter($students, static fn($student) => !isset($existing[$student['NO_INDUK']])));
+    $skipped = ['open'=>0,'paid'=>0,'cancelled'=>0];
+    $paid = $existing ? ofb_paid_totals($db) : [];
+    foreach ($students as $student) {
+        $bill = $existing[$student['NO_INDUK']] ?? null;
+        if (!$bill) continue;
+        $state = $bill['status'] === 'cancelled' ? 'cancelled' : (($paid[$bill['id']] ?? 0) >= ofb_cents($bill['nominal_tagihan']) ? 'paid' : 'open');
+        $skipped[$state]++;
+    }
     $created = count($newStudents);
     $tariff = ofb_cents($master['nominal']);
     $actor = (int)$_SESSION['admin_id'];
@@ -69,7 +92,7 @@ function other_fee_publish(mysqli $db,int $masterId,string $target,array $ids,st
             }
         }
     }
-    return ['created'=>$created,'skipped'=>count($students)-$created,'total'=>$created*(float)$master['nominal']];
+    return ['created'=>$created,'skipped'=>array_sum($skipped),'existing'=>$skipped,'total'=>$created*(float)$master['nominal']];
 }
 
 /** Caller owns the transaction and the master row lock. */
@@ -112,9 +135,37 @@ function other_fee_update_issued_tariff(mysqli $db, int $masterId, int $unit, in
     return $result;
 }
 
+function other_fee_lock_payment_masters(mysqli $db, array $source): void {
+    $choices = $source['biaya_lain_tagihan_id'] ?? [];
+    if (!is_array($choices)) throw new DomainException('Pilihan Biaya Lain tidak valid.');
+    $masters = [];
+    $bills = [];
+    foreach ($choices as $choice) {
+        if (!is_scalar($choice) || !preg_match('/^(?:(master:)?([0-9]+))?$/D', (string)$choice, $parts)) {
+            throw new DomainException('Pilihan Biaya Lain tidak valid.');
+        }
+        if (empty($parts[2])) continue;
+        if ($parts[1] === 'master:') $masters[(int)$parts[2]] = true;
+        else $bills[(int)$parts[2]] = true;
+    }
+    foreach (array_chunk(array_keys($bills), 250) as $ids) {
+        foreach (hp_rows($db,'SELECT DISTINCT master_biaya_lain_id FROM tagihan_biaya_lain WHERE id IN ('.implode(',',$ids).')') as $row) {
+            $masters[(int)$row['master_biaya_lain_id']] = true;
+        }
+    }
+    if (!$masters) return;
+    $ids = array_keys($masters);
+    sort($ids, SORT_NUMERIC);
+    foreach (array_chunk($ids, 250) as $chunk) {
+        lf_rows($db, 'SELECT id FROM master_biaya_lain WHERE id IN ('.implode(',',$chunk).') ORDER BY id FOR UPDATE');
+    }
+}
+
 function other_fee_bill_find(mysqli $db, int $billId, string $noInduk, bool $forUpdate = false): ?array {
     if ($forUpdate) {
-        $stmt = $db->prepare('SELECT * FROM tagihan_biaya_lain WHERE id=? AND no_induk=? LIMIT 1 FOR UPDATE');
+        $stmt = $db->prepare('SELECT t.*,m.is_active AS master_active FROM tagihan_biaya_lain t
+            JOIN master_biaya_lain m ON m.id=t.master_biaya_lain_id AND m.unit_id=t.unit_id
+            WHERE t.id=? AND t.no_induk=? LIMIT 1 FOR UPDATE');
         $stmt->bind_param('is', $billId, $noInduk);
         $stmt->execute();
         $bill = $stmt->get_result()->fetch_assoc() ?: null;
@@ -148,19 +199,34 @@ function other_fee_paid_for_bill(mysqli $db, int $billId, int $excludePaymentId 
     return ofb_paid($db,$billId,$excludePaymentId,$forUpdate);
 }
 
-function other_fee_open_bills(mysqli $db, string $noInduk,int $excludePaymentId=0): array {
-    $rows = hp_rows($db,"SELECT id, master_biaya_lain_id, nama_snapshot AS nama,
-               nominal_tagihan AS nominal, status, origin
-        FROM tagihan_biaya_lain
-        WHERE no_induk = ? AND status = 'open'
-        ORDER BY nama_snapshot",[$noInduk]);
+function other_fee_open_bills(mysqli $db, string $noInduk, int $excludePaymentId = 0, bool $includeEdited = false): array {
+    $includeEdited = $includeEdited && $excludePaymentId > 0;
+    $isSelectable = "m.is_active=1 AND t.status='open' AND t.origin<>'purchase'";
+    $edited = $includeEdited ? ' OR EXISTS (SELECT 1 FROM bayar_biaya_lain d
+        WHERE d.unit_id=t.unit_id AND d.tagihan_biaya_lain_id=t.id AND d.bayar_id=?)' : '';
+    $rows = hp_rows($db,"SELECT t.id,t.master_biaya_lain_id,t.nama_snapshot AS nama,
+        t.nominal_tagihan AS nominal,t.status,t.origin,($isSelectable) AS selectable
+        FROM tagihan_biaya_lain t JOIN master_biaya_lain m ON m.id=t.master_biaya_lain_id AND m.unit_id=t.unit_id
+        WHERE t.no_induk=? AND (($isSelectable)$edited) ORDER BY t.nama_snapshot,t.id",
+        $includeEdited ? [$noInduk,$excludePaymentId] : [$noInduk]);
     foreach ($rows as &$row) {
         $row['nominal'] = (float)$row['nominal'];
         $row['terbayar'] = ofb_paid($db,(int)$row['id'],$excludePaymentId);
         $row['sisa'] = max(0.0, $row['nominal'] - $row['terbayar']);
+        $row['historical'] = !(bool)$row['selectable'];
     }
     unset($row);
     return $rows;
+}
+
+function other_fee_payment_choices(mysqli $db, string $nis, bool $alumni, int $editId = 0, ?array $bills = null): array {
+    $choices = $alumni ? [] : other_fee_optional_choices($db);
+    foreach ($bills ?? other_fee_open_bills($db, $nis, $editId) as $bill) {
+        if ($bill['sisa'] <= .001 || $bill['historical']) continue;
+        $choices[] = ['id'=>(int)$bill['id'],'master_id'=>(int)$bill['master_biaya_lain_id'],
+            'nama'=>$bill['nama'],'nominal'=>$bill['nominal'],'paid'=>$bill['terbayar'],'sisa'=>$bill['sisa'],'optional'=>false];
+    }
+    return $choices;
 }
 
 function other_fee_write_audit(

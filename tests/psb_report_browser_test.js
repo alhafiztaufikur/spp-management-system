@@ -24,7 +24,7 @@ assert.ok(dir&&!path.resolve(dir).toLowerCase().startsWith(process.cwd().toLower
    await page.locator('.report-catalog-section').first().locator('.report-template-link').first().click();await page.waitForLoadState('networkidle');
    assert.equal(new URL(page.url()).searchParams.get('template'),'psb');
    assert.deepEqual(await page.locator('.report-horizontal-matrix thead th').allTextContents(),['No','Kelas','No. Induk','Nama Siswa','JUMLAH','U_PSB','SISA']);
-   assert.equal(await page.locator('.recap-report-copy>p,.report-result-pill').count(),0,'PSB explanatory subtitle and result badge removed');
+   assert.match(await page.locator('.report-result-pill:has(+ .report-export-actions)').innerText(),/^\d[\d.]* siswa$/,'Filtered PSB total appears beside Cetak');
    assert.deepEqual(await page.locator('.report-total-grid .report-summary-card>span').allTextContents(),['JUMLAH','U_PSB','SISA']);
    for(const name of ['kelas','status','siswa_status','per_page'])assert.equal(await page.locator('select[name^='+name+']').count(),1,name+' picker');
    assert.equal(await page.locator('select[name^=siswa_status]').inputValue(),'active');

@@ -6,6 +6,7 @@
         data-roster-url="<?= htmlspecialchars('master_biaya_lain.php?section=roster&scope='.unit_active_id(), ENT_QUOTES, 'UTF-8') ?>">
     <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION['csrf_master_biaya_lain']) ?>"><input type="hidden" name="aksi" value="terbitkan_tagihan"><input type="hidden" name="expected_master" id="fee-publish-version">
     <input type="hidden" name="master_tab" value="<?= $masterTab ?>">
+    <?php foreach ($listQuery as $key => $value): ?><input type="hidden" name="<?= $key ?>" value="<?= htmlspecialchars($value, ENT_QUOTES, 'UTF-8') ?>"><?php endforeach; ?>
     <input type="hidden" name="page" value="<?= $masterPage ?>">
     <input type="hidden" name="target_ids_json" id="fee-publish-target-ids">
     <input type="hidden" name="expected_student_ids_json" id="fee-publish-expected-ids">

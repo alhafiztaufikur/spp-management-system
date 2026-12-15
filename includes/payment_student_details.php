@@ -27,11 +27,6 @@ function payment_student_details(mysqli $db,string $nis,int $excludePaymentId=0,
     }
     $stmt=$db->prepare("SELECT ta.label tahun_ajaran,sta.spp_perbulan_snapshot tarif,sta.spp_covered_by_psb covered_by_psb FROM siswa_tahun_ajaran sta JOIN tahun_ajaran ta ON ta.id=sta.tahun_ajaran_id AND ta.unit_id=sta.unit_id WHERE sta.no_induk=? AND sta.status='aktif' ORDER BY ta.label");
     $stmt->bind_param('s',$nis);$stmt->execute();$placements=$stmt->get_result()->fetch_all(MYSQLI_ASSOC);$stmt->close();
-    $other=[];
-    foreach($otherBills ?? other_fee_open_bills($db,$nis,$excludePaymentId) as $bill){
-        if((float)$bill['sisa']<=.001||($alumni&&$bill['origin']==='purchase'))continue;
-        $other[]=['id'=>(int)$bill['id'],'master_id'=>(int)$bill['master_biaya_lain_id'],'nama'=>$bill['nama'],'nominal'=>(float)$bill['nominal'],'paid'=>(float)$bill['terbayar'],'sisa'=>(float)$bill['sisa'],'optional'=>false];
-    }
     return ['admissionPlan'=>$admission?['id'=>(int)$admission['id'],'year'=>$admission['label'],'grade'=>(int)$admission['tingkat'],'oldest_period'=>$admissionPeriod]:null,'psbKnown'=>$psb['known']?'1':'0','totalPsb'=>$psb['total'],'paidPsb'=>$psb['paid'],
         'paidSppPeriods'=>$periods['spp'],'paidKomitePeriods'=>$periods['komite'],'sppPlacements'=>$placements,
         'sppBilling'=>spp_payment_payload($db,$excludePaymentId,$nis)[$nis]??['tagihan'=>[]],
@@ -39,5 +34,5 @@ function payment_student_details(mysqli $db,string $nis,int $excludePaymentId=0,
         'duBills'=>du_selectable_bills_payload($db,$excludePaymentId,0,$nis)[$nis]??[],
         'duCoveredPsb'=>du_psb_state($db,$nis,du_current_academic_year(),singleStudent:true)['covered_psb']?'1':'0',
         'annualFees'=>annual_fee_payload_for_options($db,$excludePaymentId,$nis)[$nis]??[],
-        'biayaLainBills'=>$alumni?$other:array_merge(other_fee_optional_choices($db),$other)];
+        'biayaLainBills'=>other_fee_payment_choices($db,$nis,(bool)$alumni,$excludePaymentId,$otherBills)];
 }

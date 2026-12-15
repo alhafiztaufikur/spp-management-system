@@ -195,23 +195,11 @@ $initialInputZero['du'] = !$linkedDuBill || (float)$linkedDuBill['total'] <= .00
 if ($initialInputZero['du']) $initialLockReasons['du'] = $linkedDuBill ? 'Tagihan Daftar Ulang sudah lunas.' : 'Belum ada tagihan Daftar Ulang yang dipilih.';
 
 $biaya_lain_bills = [];
-$stmtBills = $koneksi->prepare("SELECT t.id,t.no_induk,t.master_biaya_lain_id,t.nama_snapshot nama,
-    t.nominal_tagihan nominal,t.status,
-    COALESCE(SUM(CASE WHEN d.bayar_id<>? THEN d.nominal_snapshot ELSE 0 END),0) paid
-    FROM tagihan_biaya_lain t
-    LEFT JOIN bayar_biaya_lain d ON d.tagihan_biaya_lain_id=t.id
-    WHERE t.no_induk=? AND t.unit_id=? AND
-        (t.status='open' OR EXISTS(SELECT 1 FROM bayar_biaya_lain own WHERE own.bayar_id=? AND own.tagihan_biaya_lain_id=t.id))
-    GROUP BY t.id ORDER BY t.nama_snapshot");
-$stmtBills->bind_param('isii',$id,$d['NO_INDUK'],$d['unit_id'],$id); $stmtBills->execute();
-foreach($stmtBills->get_result()->fetch_all(MYSQLI_ASSOC) as $bill){
-    $bill['paid']=ofb_paid($koneksi,(int)$bill['id'],$id);
+foreach (other_fee_open_bills($koneksi, (string)$d['NO_INDUK'], $id, true) as $bill) {
     $bill['id']=(int)$bill['id']; $bill['master_id']=(int)$bill['master_biaya_lain_id'];
-    $bill['nominal']=(float)$bill['nominal']; $bill['paid']=(float)$bill['paid'];
-    $bill['sisa']=max(0,$bill['nominal']-$bill['paid']);
-    $biaya_lain_bills[$bill['no_induk']][]=$bill;
+    $bill['paid']=$bill['terbayar'];
+    $biaya_lain_bills[$d['NO_INDUK']][]=$bill;
 }
-$stmtBills->close();
 
 $stmt_biaya_lain = $koneksi->prepare("
     SELECT d.*
@@ -228,7 +216,7 @@ foreach ($biaya_lain_details as &$feeDetail) {
     $feeDetail['_purchase'] = ($feeBill['origin'] ?? '') === 'purchase';
     $feeDetail['_fee_mode'] = other_fee_purchase_mode($feeBill);
     $feeDetail['_original_choice'] = ($feeDetail['_purchase'] || empty($feeDetail['tagihan_biaya_lain_id'])) && !empty($feeDetail['master_biaya_lain_id'])
-        ? 'master:'.$feeDetail['master_biaya_lain_id'] : '';
+        ? 'master:'.$feeDetail['master_biaya_lain_id'] : (string)($feeDetail['tagihan_biaya_lain_id'] ?? '');
     $feeDetail['_original_amount'] = $feeDetail['nominal_snapshot'];
 }
 unset($feeDetail);
@@ -237,7 +225,7 @@ if (isset($restoreDraft['biaya_lain_tagihan_id']) && is_array($restoreDraft['bia
     $originalDetails = array_column($biaya_lain_details, null, 'id');
     $biaya_lain_details = [];
     $catalogModes = array_column(other_fee_optional_choices($koneksi), 'jenis_pembayaran', 'id');
-    foreach (array_slice($restoreDraft['biaya_lain_tagihan_id'], 0, 100) as $index => $billId) {
+    foreach ($restoreDraft['biaya_lain_tagihan_id'] as $index => $billId) {
         $detailId = (int)($restoreDraft['biaya_lain_detail_id'][$index] ?? 0);
         $original = $originalDetails[$detailId] ?? [];
         $nominal = $restoreDraft['biaya_lain_nominal'][$index] ?? 0;
@@ -498,10 +486,12 @@ $selectedPaymentMethod = $d['sistem_pembayaran'] ?? 'VA';
           <!-- Lain-lain -->
           <div class="section-divider"><span>Lain-lain</span></div>
           <div class="alert alert-warning biaya-lain-overpaid-alert" id="biaya-lain-overpaid-alert" hidden></div>
+          <p class="biaya-lain-availability-status" id="biaya-lain-availability-alert" role="status" hidden></p>
           <div class="lainlain-grid" id="biaya-lain-list">
             <?php foreach ($biaya_lain_details as $index => $detail):
               $selectedBillId = !empty($detail['_purchase'])?0:(int)($detail['tagihan_biaya_lain_id'] ?? 0);
-              $optionalChoice=$detail['choice']??(!$selectedBillId&&!empty($detail['master_biaya_lain_id'])?'master:'.$detail['master_biaya_lain_id']:'');
+              $choice=$detail['choice']??(!$selectedBillId&&!empty($detail['master_biaya_lain_id'])?'master:'.$detail['master_biaya_lain_id']:'');
+              $optionalChoice=str_starts_with($choice,'master:')?$choice:'';
               $currentNominal = (float)($detail['nominal_snapshot'] ?? 0);
               $manualFee = ($detail['_fee_mode'] ?? '') === 'input_manual' && str_starts_with($optionalChoice,'master:');
               $displayAmount = $detail['_draft_amount'] ?? number_format($currentNominal, fmod($currentNominal,1.0)===0.0?0:2, ',', '.');
@@ -519,7 +509,9 @@ $selectedPaymentMethod = $d['sistem_pembayaran'] ?? 'VA';
                 <select class="field-input field-select biaya-lain-select" name="biaya_lain_tagihan_id[]">
                   <?php if($optionalChoice): ?><option value="<?= htmlspecialchars($optionalChoice,ENT_QUOTES,'UTF-8') ?>" data-fee-mode="<?= $manualFee?'input_manual':'berulang' ?>" data-nominal="<?= money_attr($detail['tarif_referensi_snapshot']??$currentNominal) ?>" data-base-label="<?= htmlspecialchars($detail['nama_biaya_snapshot'],ENT_QUOTES,'UTF-8') ?>" selected><?= htmlspecialchars($detail['nama_biaya_snapshot']) ?></option><?php endif; ?>
                   <option value="" <?= !$optionalChoice && $selectedBillId === 0 ? 'selected' : '' ?> <?= $selectedBillId === 0 && !empty($detail['id']) ? 'data-legacy="1" data-nominal="'.money_attr($currentNominal).'"' : '' ?>><?= $selectedBillId === 0 && !empty($detail['id']) ? htmlspecialchars($detail['nama_biaya_snapshot']) . ' (Data lama)' : '-- Pilih Biaya / Tagihan Lama --' ?></option>
-                  <?php foreach ($biaya_lain_bills[$d['NO_INDUK']] ?? [] as $bill): $isSelected=(int)$bill['id']===$selectedBillId; ?>
+                  <?php foreach ($biaya_lain_bills[$d['NO_INDUK']] ?? [] as $bill):
+                    $isSelected=(int)$bill['id']===$selectedBillId;
+                    if (($bill['historical'] || $bill['sisa'] <= .001) && (!$isSelected || (string)$bill['id'] !== ($detail['_original_choice'] ?? ''))) continue; ?>
                   <option value="<?= (int)$bill['id'] ?>" data-master-id="<?= (int)$bill['master_id'] ?>" data-nominal="<?= money_attr($bill['nominal']) ?>" data-paid="<?= money_attr($bill['paid']) ?>" data-base-label="<?= htmlspecialchars($bill['nama']) ?>" <?= $isSelected ? 'selected' : '' ?>>
                     <?= htmlspecialchars($bill['nama']) ?>
                   </option>
@@ -552,7 +544,8 @@ $selectedPaymentMethod = $d['sistem_pembayaran'] ?? 'VA';
                 <span class="ll-field-label">Jenis</span>
                 <select class="field-input field-select biaya-lain-select" name="biaya_lain_tagihan_id[]">
                   <option value="">-- Pilih Biaya / Tagihan Lama --</option>
-                  <?php foreach ($biaya_lain_bills[$d['NO_INDUK']] ?? [] as $bill): ?>
+                  <?php foreach ($biaya_lain_bills[$d['NO_INDUK']] ?? [] as $bill):
+                    if ($bill['historical'] || $bill['sisa'] <= .001) continue; ?>
                   <option value="<?= (int)$bill['id'] ?>" data-master-id="<?= (int)$bill['master_id'] ?>" data-nominal="<?= money_attr($bill['nominal']) ?>" data-paid="<?= money_attr($bill['paid']) ?>" data-base-label="<?= htmlspecialchars($bill['nama']) ?>"><?= htmlspecialchars($bill['nama']) ?></option>
                   <?php endforeach; ?>
                 </select>

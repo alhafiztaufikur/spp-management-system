@@ -2555,6 +2555,15 @@ input[list]::-webkit-calendar-picker-indicator { display: none !important; }
 .biaya-lain-overpaid-alert[hidden] {
   display: none !important;
 }
+.biaya-lain-availability-status {
+  margin: 0 0 12px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.biaya-lain-availability-status[hidden],
+.biaya-lain-availability-status:empty {
+  display: none;
+}
 
 /* ── Login Page ──────────────────────────── */
 .login-body {

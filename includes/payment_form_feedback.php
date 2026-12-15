@@ -96,6 +96,31 @@ function payment_failure_flash(Throwable $error, string $fallbackPrefix): array 
     return ['type' => 'error', 'msg' => $fallbackPrefix . $error->getMessage()];
 }
 
+/** Normalize desktop form rows before saving a draft, queuing approval or writing cash. */
+function payment_decode_other_fee_rows(array $input): array {
+    if (!array_key_exists('biaya_lain_rows', $input)) return $input;
+    $fields = ['biaya_lain_detail_id','biaya_lain_tagihan_id','biaya_lain_nominal','biaya_lain_keterangan'];
+    $message = 'Rincian Biaya Lain tidak dapat dibaca. Muat ulang formulir dan periksa kembali.';
+    try {
+        $rows = is_string($input['biaya_lain_rows']) ? json_decode($input['biaya_lain_rows'], false, 8, JSON_THROW_ON_ERROR) : null;
+    } catch (JsonException $error) {
+        throw new DomainException($message, 0, $error);
+    }
+    if (!is_array($rows)) throw new DomainException($message);
+    unset($input['biaya_lain_rows']);
+    foreach ($fields as $field) $input[$field] = [];
+    foreach ($rows as $index => $row) {
+        if (!is_array($row) || count($row) !== count($fields)) throw new DomainException($message);
+        foreach ($fields as $position => $field) {
+            $value = $row[$position];
+            if ($position === 3 && $value === null) continue;
+            if (!is_string($value)) throw new DomainException($message);
+            $input[$field][$index] = $value;
+        }
+    }
+    return $input;
+}
+
 /** Simpan hanya isian form yang perlu dipulihkan setelah penyimpanan gagal. */
 function payment_capture_draft(array $source): array {
     $draft = [];
@@ -105,11 +130,11 @@ function payment_capture_draft(array $source): array {
             $draft[$key] = mb_substr((string)$source[$key], 0, 100);
         }
     }
-    foreach (['biaya_lain_tagihan_id', 'biaya_lain_nominal', 'biaya_lain_keterangan'] as $key) {
+    foreach (['biaya_lain_detail_id', 'biaya_lain_tagihan_id', 'biaya_lain_nominal', 'biaya_lain_keterangan'] as $key) {
         if (isset($source[$key]) && is_array($source[$key])) {
             $draft[$key] = array_map(
                 static fn($value) => is_scalar($value) ? mb_substr((string)$value, 0, 255) : '',
-                array_slice($source[$key], 0, 12)
+                $source[$key]
             );
         }
     }

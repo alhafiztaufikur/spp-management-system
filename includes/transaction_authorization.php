@@ -1,5 +1,5 @@
 <?php
-require_once __DIR__.'/other_fee_optional.php';
+require_once __DIR__.'/biaya_lain.php';
 require_once __DIR__.'/payment_permissions.php';
 require_once __DIR__ . "/payment_activity.php";
 require_once __DIR__.'/payment_period.php';
@@ -129,7 +129,7 @@ function transaction_authorization_payload(array $source, string $action): array
         if (array_key_exists($key, $source)) $payload[$key] = is_array($source[$key]) ? $source[$key] : (string)$source[$key];
     }
     foreach (['biaya_lain_detail_id','biaya_lain_tagihan_id','biaya_lain_nominal','biaya_lain_keterangan'] as $key) {
-        if (isset($source[$key]) && is_array($source[$key])) $payload[$key] = array_values($source[$key]);
+        if (isset($source[$key]) && is_array($source[$key])) $payload[$key] = $source[$key];
     }
     if(isset($source['_other_fee_tariffs'])&&is_array($source['_other_fee_tariffs']))$payload['_other_fee_tariffs']=$source['_other_fee_tariffs'];
     if(isset($source['_other_fee_modes'])&&is_array($source['_other_fee_modes']))$payload['_other_fee_modes']=$source['_other_fee_modes'];
@@ -147,6 +147,7 @@ function transaction_authorization_create(mysqli $db, int $paymentId, string $ac
 
     $db->begin_transaction();
     try {
+        if ($action === 'edit') other_fee_lock_payment_masters($db,$payload);
         $lock = $db->prepare('SELECT id FROM bayar WHERE id=? FOR UPDATE');
         $lock->bind_param('i', $paymentId);
         $lock->execute();

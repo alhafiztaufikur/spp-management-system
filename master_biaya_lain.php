@@ -12,8 +12,28 @@ requireRole(['admin', 'kasir']);
 
 if (empty($_SESSION['csrf_master_biaya_lain'])) $_SESSION['csrf_master_biaya_lain'] = bin2hex(random_bytes(32));
 
-$masterTab = $_GET['master_tab'] ?? 'aktif';
-if (!in_array($masterTab, ['aktif','nonaktif','hapus'], true)) $masterTab = 'aktif';
+const MASTER_FEE_TYPES = [
+    'berulang'=>'Berulang',
+    'tidak_berulang'=>'Tidak Berulang',
+    'input_manual'=>'Input Manual',
+];
+
+function master_list_query(array $source): array {
+    $query = [];
+    $search = $source['q'] ?? '';
+    $type = $source['fee_type'] ?? '';
+    if (is_string($search) && trim($search) !== '') $query['q'] = mb_substr(trim($search), 0, 100);
+    if (is_string($type) && isset(MASTER_FEE_TYPES[$type])) $query['fee_type'] = $type;
+    return $query;
+}
+
+$listQuery = master_list_query($_GET);
+$masterSearch = $listQuery['q'] ?? '';
+$masterType = $listQuery['fee_type'] ?? '';
+$typeQuery = array_intersect_key($listQuery, ['fee_type'=>true]);
+$masterTab = $_GET['master_tab'] ?? ($masterSearch === '' ? 'aktif' : 'cari');
+if (!in_array($masterTab, ['aktif','nonaktif','hapus','cari'], true)) $masterTab = 'aktif';
+if ($masterTab === 'cari' && $masterSearch === '') $masterTab = 'aktif';
 $section = $_SERVER['REQUEST_METHOD'] === 'GET' ? ($_GET['section'] ?? '') : '';
 if (in_array($section, ['usage','roster'], true)) {
     header('Cache-Control: private, no-store');
@@ -29,7 +49,8 @@ if ($section === 'roster') {
     header('Content-Type: application/json; charset=utf-8');
     try {
         $classes = array_values(array_filter(class_all($koneksi, true), static fn($class) => in_array(class_kind($class), ['reguler','psb'], true)));
-        $students = hp_rows($koneksi, "SELECT id,NO_INDUK,NAMA,master_kelas_id FROM siswa WHERE ".other_fee_publish_eligible()." ORDER BY NAMA,id");
+        $students = other_fee_publish_students($koneksi);
+        usort($students, static fn($a,$b) => [mb_strtolower($a['NAMA']),$a['id']] <=> [mb_strtolower($b['NAMA']),$b['id']]);
         echo json_encode([
             'classes' => array_map(static fn($c) => ['id'=>(int)$c['id'],'label'=>$c['label']], $classes),
             'students' => array_map(static fn($s) => ['id'=>(int)$s['id'],'name'=>$s['NAMA'],'nis'=>$s['NO_INDUK'],'class_id'=>(int)$s['master_kelas_id']], $students),
@@ -42,8 +63,8 @@ if ($section === 'roster') {
     exit;
 }
 
-$feeModes = ['berulang'=>'Berulang', 'tidak_berulang'=>'Tidak Berulang'];
-if (ofb_manual_ready($koneksi)) $feeModes['input_manual'] = 'Input Manual';
+$feeModes = MASTER_FEE_TYPES;
+if (!ofb_manual_ready($koneksi)) unset($feeModes['input_manual']);
 
 function master_assert_version(mysqli $db, array $master): void {
     if (lf_reserved_master($db,(int)$master['id'])) {
@@ -56,9 +77,9 @@ function master_assert_version(mysqli $db, array $master): void {
 }
 
 function master_redirect(int $editId = 0): void {
-    $tab=$_POST['master_tab']??$_GET['master_tab']??'aktif';if(!is_string($tab)||!in_array($tab,['aktif','nonaktif','hapus'],true))$tab='aktif';
+    $tab=$_POST['master_tab']??$_GET['master_tab']??'aktif';if(!in_array($tab,['aktif','nonaktif','hapus','cari'],true))$tab='aktif';
     $page = (int)($_POST['page'] ?? $_GET['page'] ?? 1);
-    $query = ['master_tab'=>$tab];
+    $query = ['master_tab'=>$tab]+master_list_query($_POST+$_GET);
     if ($editId) $query['edit'] = $editId;
     header('Location: '.page_url('master_biaya_lain.php', $query, $page).($editId ? '#form-master-biaya' : '#daftar-master-biaya'));
     exit;
@@ -89,8 +110,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $targets = master_publish_ids('target_ids', []);
             $expected = master_publish_ids('expected_student_ids');
             if(!is_string($_POST['target']??null)||!is_string($_POST['expected_master']??null))throw new RuntimeException('Formulir penerbitan tidak valid.');
-            $koneksi->begin_transaction();$result=other_fee_publish($koneksi,$id,$_POST['target'],$targets,$_POST['expected_master'],$expected);$koneksi->commit();
-            $_SESSION['flash']=['type'=>'success','msg'=>$result['created'].' tagihan diterbitkan; '.$result['skipped'].' siswa sudah memiliki tagihan master ini.'];
+            $koneksi->query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+            $koneksi->begin_transaction();
+            $result=other_fee_publish($koneksi,$id,$_POST['target'],$targets,$_POST['expected_master'],$expected);
+            $koneksi->commit();
+            $existing = $result['existing'];
+            $_SESSION['flash']=['type'=>'success','msg'=>$result['created'].' tagihan baru diterbitkan. Tagihan sebelumnya: '
+                .$existing['open'].' masih bersisa, '.$existing['paid'].' lunas, '.$existing['cancelled'].' dibatalkan.'];
         }catch(Throwable $error){$koneksi->rollback();$_SESSION['flash']=['type'=>'error','msg'=>$error instanceof mysqli_sql_exception?'Penerbitan gagal. Muat ulang dan coba lagi.':$error->getMessage()];}
         master_redirect();
     }
@@ -233,9 +259,10 @@ function master_publish_ids(string $name, ?array $default = null): array {
     return $ids;
 }
 
-function master_tab_counts(mysqli $db): array {
+function master_tab_counts(mysqli $db, string $type): array {
     $counts = ['aktif'=>0, 'nonaktif'=>0];
-    foreach (hp_rows($db, 'SELECT is_active,COUNT(*) total FROM master_biaya_lain GROUP BY is_active') as $row) {
+    $where = $type === '' ? '' : ' WHERE jenis_pembayaran=?';
+    foreach (hp_rows($db, "SELECT is_active,COUNT(*) total FROM master_biaya_lain$where GROUP BY is_active", $type === '' ? [] : [$type]) as $row) {
         $counts[$row['is_active'] ? 'aktif' : 'nonaktif'] = (int)$row['total'];
     }
     return $counts;
@@ -248,11 +275,32 @@ $masterPages = 1;
 $detailsReady = $section === 'usage' || ($_GET['rincian'] ?? null) === '1';
 try {
     $koneksi->begin_transaction(MYSQLI_TRANS_START_READ_ONLY | MYSQLI_TRANS_START_WITH_CONSISTENT_SNAPSHOT);
-    $masterCounts = master_tab_counts($koneksi);
-    $masterTotal = $masterCounts[$masterTab] ?? 0;
+    $masterCounts = master_tab_counts($koneksi, $masterType);
+    $masterTotal = 0;
+    $pattern = $masterSearch === '' ? null : '%'.strtr($masterSearch, ['!'=>'!!','%'=>'!%','_'=>'!_']).'%';
     if ($masterTab === 'hapus' && $detailsReady) {
-        $deletable = other_fee_deletable($koneksi);
+        $deletable = other_fee_deletable($koneksi, searchPattern: $pattern);
+        if ($masterType !== '') {
+            $deletable = array_values(array_filter($deletable, static fn($row) => $row['jenis_pembayaran'] === $masterType));
+        }
         $masterTotal = count($deletable);
+    } elseif ($masterTab !== 'hapus') {
+        $where = [];
+        $params = [];
+        if ($masterTab !== 'cari') {
+            $where[] = 'is_active=?';
+            $params[] = (int)($masterTab === 'aktif');
+        }
+        if ($masterType !== '') {
+            $where[] = 'jenis_pembayaran=?';
+            $params[] = $masterType;
+        }
+        if ($pattern !== null) {
+            $where[] = "nama LIKE ? ESCAPE '!'";
+            $params[] = $pattern;
+        }
+        $criteria = $where ? ' WHERE '.implode(' AND ', $where) : '';
+        $masterTotal = (int)hp_one($koneksi, 'SELECT COUNT(*) AS total FROM master_biaya_lain'.$criteria, $params)['total'];
     }
     $masterPages = total_pages($masterTotal, $perPage);
     $masterPage = min(page_int_param('page'), $masterPages);
@@ -260,8 +308,7 @@ try {
     if ($masterTab === 'hapus') {
         if ($detailsReady) $masterRows = array_slice($deletable, $offset, $perPage);
     } elseif ($masterTotal > 0) {
-        $active = (int)($masterTab === 'aktif');
-        $masterRows = hp_rows($koneksi, "SELECT * FROM master_biaya_lain WHERE is_active=? ORDER BY nama,id LIMIT $perPage OFFSET $offset", [$active]);
+        $masterRows = hp_rows($koneksi, "SELECT * FROM master_biaya_lain$criteria ORDER BY nama,id LIMIT $perPage OFFSET $offset", $params);
         if ($detailsReady) {
             $usage = array_column(other_fee_master_usage($koneksi, array_column($masterRows, 'id')), null, 'id');
             $masterRows = array_values(array_filter(array_map(static fn($row) => $usage[$row['id']] ?? null, $masterRows)));
@@ -297,8 +344,8 @@ if ($editId > 0 && !unit_all_readonly()) {
 
 $activeMasters = unit_all_readonly() ? [] : hp_rows($koneksi, "SELECT * FROM master_biaya_lain WHERE is_active=1 AND jenis_pembayaran='tidak_berulang' AND nominal>0 ORDER BY nama,id");
 $activeMasters = array_values(array_filter($activeMasters, static fn($master) => !lf_reserved_master($koneksi, (int)$master['id'])));
-$usageQuery = ['master_tab'=>$masterTab,'scope'=>unit_active_id(),'section'=>'usage','page'=>page_int_param('page')];
-$fallbackQuery = ['master_tab'=>$masterTab,'rincian'=>'1','page'=>$masterPage];
+$usageQuery = ['master_tab'=>$masterTab,'scope'=>unit_active_id(),'section'=>'usage','page'=>page_int_param('page')]+$listQuery;
+$fallbackQuery = ['master_tab'=>$masterTab,'rincian'=>'1','page'=>$masterPage]+$listQuery;
 ?>
 <!DOCTYPE html>
 <html lang="id" data-palette="<?= unit_palette_for_view(isset($reportUnitId) ? (int)$reportUnitId : null) ?>">
@@ -346,6 +393,7 @@ $fallbackQuery = ['master_tab'=>$masterTab,'rincian'=>'1','page'=>$masterPage];
         </div>
         <form method="POST" action="master_biaya_lain.php" id="form-master-biaya">
           <input type="hidden" name="master_tab" value="<?= htmlspecialchars($masterTab) ?>"><input type="hidden" name="page" value="<?= $masterPage ?>"><input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION['csrf_master_biaya_lain']) ?>" />
+          <?php foreach ($listQuery as $key => $value): ?><input type="hidden" name="<?= $key ?>" value="<?= htmlspecialchars($value, ENT_QUOTES, 'UTF-8') ?>"><?php endforeach; ?>
           <input type="hidden" name="aksi" value="<?= $editData ? 'update' : 'tambah' ?>" />
           <input type="hidden" name="id" value="<?= (int)($editData['id'] ?? 0) ?>" />
           <?php if ($editData): ?><input type="hidden" name="expected_master" value="<?= other_fee_master_version($editData) ?>"><?php endif; ?>
@@ -378,7 +426,7 @@ $fallbackQuery = ['master_tab'=>$masterTab,'rincian'=>'1','page'=>$masterPage];
           </div>
           <div class="action-bar" style="margin-top:16px">
             <button type="submit" class="btn btn-primary"><?= master_workspace_icon($editData ? 'save' : 'plus') ?><?= $editData ? 'Simpan Perubahan' : 'Tambah Biaya' ?></button>
-            <?php if ($editData): ?><a href="master_biaya_lain.php" class="btn btn-ghost">Batal</a><?php endif; ?>
+            <?php if ($editData): ?><a href="<?= htmlspecialchars(page_url('master_biaya_lain.php', ['master_tab'=>$masterTab]+$listQuery, $masterPage), ENT_QUOTES, 'UTF-8') ?>#daftar-master-biaya" class="btn btn-ghost">Batal</a><?php endif; ?>
           </div>
         </form>
       </div>
@@ -391,15 +439,37 @@ $fallbackQuery = ['master_tab'=>$masterTab,'rincian'=>'1','page'=>$masterPage];
           data-usage-url="<?= htmlspecialchars('master_biaya_lain.php?'.http_build_query($usageQuery), ENT_QUOTES, 'UTF-8') ?>"
           data-load-usage="<?= !$detailsReady && ($masterRows || $masterTab === 'hapus') ? '1' : '0' ?>">
         <div class="card-title-row fee-panel-heading"><h2>Daftar Master Biaya</h2></div>
-        <nav class="fee-master-tabs" aria-label="Bagian master biaya">
-          <?php foreach (['aktif'=>'Aktif','nonaktif'=>'Nonaktif','hapus'=>'Bisa Dihapus'] as $tab => $label): ?>
-            <a href="master_biaya_lain.php?master_tab=<?= $tab ?>#daftar-master-biaya" <?= $masterTab===$tab?'aria-current="page"':'' ?>>
-              <?= $label ?><?php if ($tab !== 'hapus' || $masterTab === 'hapus'): ?>
-                <span class="badge-count" <?= $tab === 'hapus' ? 'id="fee-delete-count"'.($detailsReady?'':' hidden') : '' ?>><?= $tab === 'hapus' && $detailsReady ? $masterTotal : ($masterCounts[$tab] ?? '') ?></span>
-              <?php endif; ?>
-            </a>
-          <?php endforeach; ?>
-        </nav>
+        <div class="fee-master-toolbar">
+          <nav class="fee-master-tabs" aria-label="Bagian master biaya">
+            <?php $tabs = $masterSearch !== '' ? ['cari'=>'Semua Hasil'] : []; $tabs += ['aktif'=>'Aktif','nonaktif'=>'Nonaktif']; ?>
+            <?php foreach ($tabs as $tab => $label): ?>
+              <a href="master_biaya_lain.php?<?= htmlspecialchars(http_build_query(['master_tab'=>$tab]+$listQuery), ENT_QUOTES, 'UTF-8') ?>#daftar-master-biaya" <?= $masterTab===$tab?'aria-current="page"':'' ?>>
+                <?= $label ?><?php if (isset($masterCounts[$tab])): ?>
+                  <span class="badge-count"><?= $masterCounts[$tab] ?></span>
+                <?php endif; ?>
+              </a>
+            <?php endforeach; ?>
+          </nav>
+          <form class="fee-master-type" method="get" action="master_biaya_lain.php#daftar-master-biaya">
+            <input type="hidden" name="master_tab" value="<?= $masterTab ?>">
+            <?php if ($masterSearch !== ''): ?><input type="hidden" name="q" value="<?= htmlspecialchars($masterSearch, ENT_QUOTES, 'UTF-8') ?>"><?php endif; ?>
+            <select class="field-input field-select" id="fee-master-type" name="fee_type" aria-label="Jenis biaya">
+              <option value="">Semua jenis</option>
+              <?php foreach (MASTER_FEE_TYPES as $type => $label): ?>
+                <option value="<?= $type ?>" <?= $masterType === $type ? 'selected' : '' ?>><?= $label ?></option>
+              <?php endforeach; ?>
+            </select>
+            <noscript><button class="btn btn-ghost" type="submit">Terapkan</button></noscript>
+          </form>
+          <form class="fee-master-search" method="get" action="master_biaya_lain.php#daftar-master-biaya" role="search">
+            <input type="hidden" name="master_tab" value="cari">
+            <?php if ($masterType !== ''): ?><input type="hidden" name="fee_type" value="<?= $masterType ?>"><?php endif; ?>
+            <input class="field-input" type="search" id="fee-master-search" name="q" maxlength="100"
+              aria-label="Cari nama biaya" placeholder="Cari nama biaya" value="<?= htmlspecialchars($masterSearch, ENT_QUOTES, 'UTF-8') ?>">
+            <button class="btn btn-primary" type="submit"><?= master_workspace_icon('search') ?>Cari</button>
+            <?php if ($masterSearch !== ''): ?><a class="btn btn-ghost" href="<?= htmlspecialchars(page_url('master_biaya_lain.php', $typeQuery, 1), ENT_QUOTES, 'UTF-8') ?>#daftar-master-biaya">Reset</a><?php endif; ?>
+          </form>
+        </div>
         <div class="fee-usage-feedback" <?= !$detailsReady && ($masterRows || $masterTab === 'hapus') ? '' : 'hidden' ?>>
           <p id="fee-usage-status" role="status">Memuat rincian pemakaian…</p>
           <button type="button" class="btn btn-ghost btn-sm" id="fee-usage-retry" hidden>Coba Lagi</button>

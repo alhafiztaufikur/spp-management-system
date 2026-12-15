@@ -77,7 +77,12 @@ function report_annual_evidence(mysqli $db,array $f): array {
     if($category==='daftar_ulang')foreach(hp_rows($db,'SELECT t.*,COALESCE(SUM(d.jumlah),0) paid FROM tagihan_daftar_ulang t LEFT JOIN bayar_du d ON d.tagihan_daftar_ulang_id=t.id AND d.unit_id=t.unit_id WHERE t.tahun_ajaran_snapshot=? GROUP BY t.id',[$year]) as $b)$bills[$b['no_induk']]=$b;
     $nativePsb=[];if($category==='psb')foreach(hp_rows($db,'SELECT NO_INDUK,SUM(U_PSB) paid FROM bayar WHERE U_PSB<>0'.report_debt_nis_condition($db,$debtNis,'NO_INDUK').' GROUP BY NO_INDUK') as $p)$nativePsb[$p['NO_INDUK']]=(float)$p['paid'];
     $rows=[];$duCoverage=$category==='daftar_ulang'?du_psb_states($db,$year):[];
-    foreach(hp_rows($db,'SELECT s.*,mk.tingkat,mk.kode_rombel,mk.is_placeholder,mk.jenis,mk.nama_custom,mk.legacy_kind,mk.graduation_year FROM siswa s LEFT JOIN master_kelas mk ON mk.id=s.master_kelas_id WHERE s.legacy_pending=0'.report_debt_nis_condition($db,$debtNis,'s.NO_INDUK')) as $s){
+    $studentSource = 'siswa';
+    if ($category === 'psb') {
+        require_once __DIR__.'/migrated_history.php';
+        $studentSource = mh_students_source($db);
+    }
+    foreach(hp_rows($db,"SELECT s.*,mk.tingkat,mk.kode_rombel,mk.is_placeholder,mk.jenis,mk.nama_custom,mk.legacy_kind,mk.graduation_year FROM $studentSource s LEFT JOIN master_kelas mk ON mk.id=s.master_kelas_id AND mk.unit_id=s.unit_id WHERE s.legacy_pending=0".report_debt_nis_condition($db,$debtNis,'s.NO_INDUK')) as $s){
         if(($f['siswa_status']==='active'&&!(int)$s['is_active'])||($f['siswa_status']==='archived'&&(int)$s['is_active']))continue;
         $nis=$s['NO_INDUK'];if(!empty($f['_debt_only'])&&!empty($f['_debt_nis'])&&!isset($f['_debt_nis'][$nis]))continue;
         $source=lb_student($db,$nis);$native=$bills[$nis]??null;$placement=$placements[$nis]??null;$credit=$legacy['payments'][$nis]['daftar_ulang'][$year]??null;

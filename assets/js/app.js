@@ -2656,7 +2656,19 @@ function restorePaymentDraftOtherFees() {
   const ids=draft.biaya_lain_tagihan_id;
   const list=document.getElementById('biaya-lain-list');
   if (!list) return;
-  while (list.querySelectorAll('.biaya-lain-row').length < Math.min(ids.length,12)) addBiayaLainRow();
+  const template = document.getElementById('biaya-lain-row-template');
+  const missingRows = ids.length - list.querySelectorAll('.biaya-lain-row').length;
+  if (missingRows > 0 && template) {
+    const added = document.createDocumentFragment();
+    for (let index = 0; index < missingRows; index++) {
+      const content = template.content.cloneNode(true);
+      bindNumericInput(content.querySelector('.biaya-lain-nominal'));
+      added.appendChild(content);
+    }
+    list.appendChild(added);
+    renumberBiayaLainRows();
+    refreshBiayaLainOptions();
+  }
   const rows=Array.from(list.querySelectorAll('.biaya-lain-row'));
   let allAvailable=true;
   ids.forEach((id,index) => {
@@ -2674,6 +2686,7 @@ function restorePaymentDraftOtherFees() {
     }
     refreshBiayaLainRow(row,true);
   });
+  refreshBiayaLainAvailability();
   updateTotal();
   if (allAvailable) window.paymentDraftOtherFees=null;
 }
@@ -2691,8 +2704,13 @@ function biayaLainBillsForSelectedStudent() {
   try {
     const bills = JSON.parse(opt.dataset.biayaLainBills || '[]');
     const choices=opt.dataset.otherFeeChoicesLoaded==='1'?(Array.isArray(bills)?bills:[]):[...(window.sppOtherFeeMasters||[]),...(Array.isArray(bills)?bills:[])];
-    return choices.filter((choice,index,all)=>(opt.dataset.isGraduate !== '1' || !choice.optional)
-      && all.findIndex(other=>String(other.id)===String(choice.id))===index);
+    const visible = new Map();
+    for (const choice of choices) {
+      if (choice.historical || (opt.dataset.isGraduate === '1' && choice.optional)) continue;
+      const key = String(choice.id);
+      if (!visible.has(key)) visible.set(key, choice);
+    }
+    return [...visible.values()];
   } catch (_) {
     return [];
   }
@@ -2722,15 +2740,17 @@ function manualOtherFeeAmountValid(value) {
 
 const manualOtherFeeAmountError = 'Isi nominal Input Manual lebih dari Rp 0 dengan maksimal dua desimal.';
 
-function refreshBiayaLainOptions() {
+function refreshBiayaLainOptions(selects = document.querySelectorAll('.biaya-lain-select')) {
   const bills = biayaLainBillsForSelectedStudent();
-  document.querySelectorAll('.biaya-lain-select').forEach(select => {
+  const byId = new Map(bills.map(bill => [String(bill.id), bill]));
+  const removed = [];
+  selects.forEach(select => {
     const current = select.value;
     const currentOption = select.options[select.selectedIndex];
     const legacyPlaceholder = Array.from(select.options).find(option => option.dataset.legacy === '1');
-    const catalogChoice=bills.find(bill=>String(bill.id)===String(current));
-    const historicalChoice=current.startsWith('master:')&&select.closest('.biaya-lain-row')?.dataset.originalChoice===current;
-    const legacy = current && (historicalChoice||(!current.startsWith('master:')&&!catalogChoice))
+    const catalogChoice = byId.get(current);
+    const historicalChoice = current && select.closest('.biaya-lain-row')?.dataset.originalChoice === current;
+    const legacy = historicalChoice && (current.startsWith('master:') || !catalogChoice)
       ? {
           id: current,
           master_id: currentOption?.dataset.masterId || (current.startsWith('master:')?current.slice(7):''),
@@ -2770,24 +2790,30 @@ function refreshBiayaLainOptions() {
     });
     [optionalGroup,manualGroup,billGroup].forEach(group=>{if (group.children.length) select.appendChild(group);});
     if (current && Array.from(select.options).some(option => option.value === current)) select.value = current;
-    else if(current.startsWith('master:')){
+    else if (current) {
+      removed.push(currentOption?.dataset.baseLabel || 'Biaya Lain');
       const amount=select.closest('.biaya-lain-row')?.querySelector('.biaya-lain-nominal');
       if(amount)amount.value = paymentEntryAmount(amount, '0');
     }
   });
   refreshBiayaLainAvailability();
+  if (removed.length) {
+    const warning = document.getElementById('biaya-lain-availability-alert');
+    if (warning) {
+      warning.hidden = false;
+      warning.dataset.reason = 'unavailable';
+      warning.textContent = [...new Set(removed)].join(', ') + ' sudah tidak tersedia. Periksa kembali pilihan Biaya Lain.';
+    }
+  }
 }
 
 let biayaLainBillsRequestId = 0;
-function refreshBiayaLainBillsFromServer(noInduk, includeVisibleBills = false) {
+function refreshBiayaLainBillsFromServer(noInduk) {
   const url = window.sppOtherFeeBillsUrl || '';
   if (!url || !noInduk) return;
   const requestId = ++biayaLainBillsRequestId;
   const params = new URLSearchParams({no_induk:noInduk,unit_id:String(window.sppPaymentHistoryUnit),student_id:selectedStudentOption()?.dataset.studentId||'0'});
-  if (includeVisibleBills) {
-    const selectedBills = [...document.querySelectorAll('.biaya-lain-select')].map(select => select.value).filter(id => /^[1-9][0-9]*$/.test(id));
-    if (selectedBills.length) params.set('visible_bills', selectedBills.join(','));
-  }
+  if (Number(window.sppEditPaymentId) > 0) params.set('edit_id', String(window.sppEditPaymentId));
   fetch(url + '?' + params, {
     headers: { 'Accept': 'application/json' },
     cache: 'no-store'
@@ -2798,6 +2824,9 @@ function refreshBiayaLainBillsFromServer(noInduk, includeVisibleBills = false) {
       if (!payload.ok) throw new Error(payload.message || 'Gagal memuat tagihan biaya lain.');
       const opt = selectedStudentOption();
       if (!opt || String(opt.dataset.nis || '') !== String(noInduk)) return;
+      const alertEl = document.getElementById('biaya-lain-availability-alert');
+      if (alertEl?.dataset.reason === 'refresh') alertEl.hidden = true;
+      if (sppStatusState.payload?.obligations) delete sppStatusState.payload.obligations;
       opt.dataset.biayaLainBills = JSON.stringify(Array.isArray(payload.rows) ? payload.rows : []);
       opt.dataset.otherFeeChoicesLoaded='1';
       refreshBiayaLainOptions();
@@ -2808,9 +2837,10 @@ function refreshBiayaLainBillsFromServer(noInduk, includeVisibleBills = false) {
     })
     .catch(error => {
       if (requestId !== biayaLainBillsRequestId) return;
-      const alertEl = document.getElementById('biaya-lain-overpaid-alert');
+      const alertEl = document.getElementById('biaya-lain-availability-alert');
       if (alertEl) {
         alertEl.hidden = false;
+        alertEl.dataset.reason = 'refresh';
         alertEl.textContent = error.message || 'Gagal memuat tagihan biaya lain terbaru.';
       }
     });
@@ -2859,53 +2889,50 @@ function refreshAnnualPaymentState(opt) {
 }
 
 function refreshBiayaLainAvailability() {
-  const rows = Array.from(document.querySelectorAll('#biaya-lain-list .biaya-lain-row'));
+  const selects = [...document.querySelectorAll('#biaya-lain-list .biaya-lain-select')];
   const addButton = document.getElementById('btn-add-biaya-lain');
-
-  const key=option=>option?.value?(option.dataset.masterId?'master:'+option.dataset.masterId:option.value):'';
-  rows.forEach(row => {
-    const select = row.querySelector('.biaya-lain-select');
-    if (!select) return;
+  const key = option => option?.value ? (option.dataset.masterId ? 'master:' + option.dataset.masterId : option.value) : '';
+  const counts = new Map();
+  for (const select of selects) {
+    const selected = key(select.selectedOptions[0]);
+    if (selected) counts.set(selected, (counts.get(selected) ?? 0) + 1);
+  }
+  const isPaid = option => option?.value && !option.value.startsWith('master:')
+    && parseNumber(option.dataset.paid || 0) >= parseNumber(option.dataset.nominal || 0) - 0.001;
+  selects.forEach(select => {
     const selectedId = select.value;
+    const selectedOption = select.selectedOptions[0];
+    const selectedKey = key(selectedOption);
 
     Array.from(select.options).forEach(option => {
       if (!option.value) return;
       const baseLabel = option.dataset.baseLabel || option.textContent.replace(/\s+\((Lunas|Sudah dipilih)\)$/u, '');
       option.dataset.baseLabel = baseLabel;
-      const fullyPaid = !option.value.startsWith("master:") && paidBiayaLainForSelectedStudent(option.value) >= parseNumber(option.dataset.nominal || 0) - 0.001;
-      const usedByOtherRow = rows.some(otherRow => otherRow !== row
-        && key(otherRow.querySelector('.biaya-lain-select')?.selectedOptions[0]) === key(option));
+      const fullyPaid = isPaid(option);
+      const optionKey = key(option);
+      const usedByOtherRow = (counts.get(optionKey) ?? 0) > Number(optionKey === selectedKey);
       option.disabled = option.value !== selectedId && (fullyPaid || usedByOtherRow);
-      option.textContent = otherFeeOptionPrefix(option) + baseLabel + (fullyPaid ? ' (Lunas)' : (usedByOtherRow ? ' (Sudah dipilih)' : ''));
+      const label = otherFeeOptionPrefix(option) + baseLabel + (fullyPaid ? ' (Lunas)' : (usedByOtherRow ? ' (Sudah dipilih)' : ''));
+      if (option.textContent !== label) option.textContent = label;
     });
 
-    const selectedOption = select.options[select.selectedIndex];
-    const total = parseNumber(selectedOption?.dataset.nominal || 0);
-    const paid = selectedId ? paidBiayaLainForSelectedStudent(selectedId) : 0;
-    const duplicated = !!selectedId && rows.some(otherRow => otherRow !== row
-      && key(otherRow.querySelector('.biaya-lain-select')?.selectedOptions[0]) === key(selectedOption));
     let message = '';
-    if (selectedId && !selectedId.startsWith("master:") && paid >= total - 0.001) {
+    if (isPaid(selectedOption)) {
       message = (selectedOption?.dataset.baseLabel || 'Biaya ini') + ' sudah lunas dan tidak dapat ditambahkan lagi.';
-    } else if (duplicated) {
+    } else if ((counts.get(selectedKey) ?? 0) > 1) {
       message = (selectedOption?.dataset.baseLabel || 'Biaya ini') + ' hanya boleh dipilih satu kali dalam satu transaksi.';
     }
     select.setCustomValidity(message);
     if (message) select.setAttribute('aria-invalid', 'true');
     else select.removeAttribute('aria-invalid');
     select.removeAttribute('title');
-    row.classList.toggle('row-unavailable', !!message);
+    select.closest('.biaya-lain-row')?.classList.toggle('row-unavailable', !!message);
   });
 
   window.syncOtherFeePickers?.();
   if (!addButton) return;
-  const referenceSelect = rows[0]?.querySelector('.biaya-lain-select');
-  const hasAvailableMaster = referenceSelect && Array.from(referenceSelect.options).some(option => {
-    if (!option.value) return false;
-    const fullyPaid = !option.value.startsWith("master:") && paidBiayaLainForSelectedStudent(option.value) >= parseNumber(option.dataset.nominal || 0) - 0.001;
-    const alreadyUsed = rows.some(row => row.querySelector('.biaya-lain-select')?.value === option.value);
-    return !fullyPaid && !alreadyUsed;
-  });
+  const hasAvailableMaster = selects[0] && Array.from(selects[0].options)
+    .some(option => option.value && !isPaid(option) && !counts.has(key(option)));
   addButton.disabled = !hasAvailableMaster;
   addButton.title = hasAvailableMaster ? '' : 'Semua biaya tersedia sudah lunas atau sudah dipilih.';
 }
@@ -3063,10 +3090,9 @@ function addBiayaLainRow() {
   list.appendChild(template.content.cloneNode(true));
   const row = list.lastElementChild;
   bindNumericInput(row?.querySelector('.biaya-lain-nominal'));
-  refreshBiayaLainOptions();
+  refreshBiayaLainOptions(row.querySelectorAll('.biaya-lain-select'));
   refreshBiayaLainRow(row, false);
   renumberBiayaLainRows();
-  refreshBiayaLainAvailability();
   updateTotal();
 }
 
@@ -3075,9 +3101,33 @@ document.addEventListener('DOMContentLoaded', function () {
   const addButton = document.getElementById('btn-add-biaya-lain');
   if (!list || !addButton) return;
 
+  list.closest('form')?.addEventListener('formdata', event => {
+    const fields = ['biaya_lain_detail_id','biaya_lain_tagihan_id','biaya_lain_nominal','biaya_lain_keterangan'];
+    const rows = Array.from(list.querySelectorAll('.biaya-lain-row'), row => fields.map((name, index) =>
+      row.querySelector('[name="' + name + '[]"]')?.value ?? (index === 3 ? null : '')
+    ));
+    for (const name of fields) event.formData.delete(name + '[]');
+    event.formData.set('biaya_lain_rows', JSON.stringify(rows));
+  });
+  let feeRefreshTimer;
+  const refreshVisibleFees = () => {
+    if (document.hidden || !matchMedia('(min-width: 1024px)').matches) return;
+    clearTimeout(feeRefreshTimer);
+    feeRefreshTimer = setTimeout(() => {
+      const student = selectedStudentOption();
+      if (!document.hidden && student?.dataset.nis && (student.dataset.paymentDetailsReady === '1' || Number(window.sppEditPaymentId) > 0)) {
+        refreshBiayaLainBillsFromServer(student.dataset.nis);
+      }
+    }, 80);
+  };
+  document.addEventListener('visibilitychange', refreshVisibleFees);
+  window.addEventListener('focus', refreshVisibleFees);
+
   addButton.addEventListener('click', addBiayaLainRow);
   list.addEventListener('change', function (event) {
     if (event.target.classList.contains('biaya-lain-select')) {
+      const warning = document.getElementById('biaya-lain-availability-alert');
+      if (warning?.dataset.reason === 'unavailable') warning.hidden = true;
       setBiayaLainNominal(event.target.closest('.biaya-lain-row'), false);
     }
   });

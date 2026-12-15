@@ -54,6 +54,23 @@
 .fee-panel .action-bar .btn-primary{flex:1;}
 .fee-workspace .btn svg{width:18px;height:18px;flex:none;}
 .fee-workspace .fee-list-panel{scroll-margin-top:95px;}
+.fee-master-toolbar{display:flex;flex-direction:column;gap:12px;border-bottom:1px solid var(--border);padding-bottom:16px;margin-bottom:16px;}
+.fee-master-toolbar .fee-master-tabs{border:0;padding:0;margin:0;}
+.fee-master-type{display:flex;align-items:center;gap:8px;}
+.fee-master-type .spp-select{width:100%;min-width:0;}
+.fee-master-search{display:flex;align-items:center;gap:8px;min-width:0;}
+.fee-master-search .field-input{flex:1 1 auto;}
+.fee-master-search .btn{flex:none;justify-content:center;gap:7px;}
+@media(min-width:1024px){
+  .fee-master-toolbar{flex-direction:row;align-items:center;flex-wrap:wrap;}
+  .fee-master-type{flex:0 0 172px;}
+  .fee-master-search{flex:1 1 240px;max-width:420px;margin-inline-start:auto;}
+  .fee-master-toolbar .fee-master-tabs a,
+  #daftar-master-biaya .fee-master-type :is(.field-input,.spp-select-trigger),
+  #daftar-master-biaya .fee-master-search :is(.field-input,.btn){min-height:50px;}
+  .fee-list-panel [data-master-search-match]{scroll-margin-top:110px;}
+  .fee-list-panel [data-master-search-match]:focus{outline:2px solid var(--accent);outline-offset:-2px;}
+}
 .fee-workspace .fee-list-panel .table-container{overflow-x:auto;}
 .fee-workspace .fee-list-panel th{color:var(--accent);background:var(--accent-glow);}
 .fee-workspace .fee-list-panel th,.fee-workspace .fee-list-panel td{padding:13px 15px;}

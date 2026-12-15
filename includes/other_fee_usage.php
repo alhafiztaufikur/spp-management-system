@@ -102,14 +102,19 @@ function other_fee_master_usage(mysqli $db,int|array|null $masterIds=null,bool $
     }unset($m);return $masters;
 }
 
-function other_fee_deletable(mysqli $db, ?int $masterId = null): array {
+function other_fee_deletable(mysqli $db, ?int $masterId = null, ?string $searchPattern = null): array {
     $tables = other_fee_usage_tables($db);
     $conditions = ['NOT EXISTS (SELECT 1 FROM tagihan_biaya_lain t WHERE t.unit_id=m.unit_id AND t.master_biaya_lain_id=m.id)'];
     if (isset($tables['tagihan_biaya_lain_audit_log'])) {
         $conditions[] = 'NOT EXISTS (SELECT 1 FROM tagihan_biaya_lain_audit_log a WHERE a.unit_id=m.unit_id AND a.master_biaya_lain_id=m.id)';
     }
     if ($masterId !== null) $conditions[] = 'm.id=?';
-    $candidates = hp_rows($db, 'SELECT m.id FROM master_biaya_lain m WHERE '.implode(' AND ',$conditions), $masterId===null?[]:[$masterId]);
+    $params = $masterId === null ? [] : [$masterId];
+    if ($searchPattern !== null) {
+        $conditions[] = "m.nama LIKE ? ESCAPE '!'";
+        $params[] = $searchPattern;
+    }
+    $candidates = hp_rows($db, 'SELECT m.id FROM master_biaya_lain m WHERE '.implode(' AND ',$conditions), $params);
     return array_values(array_filter(other_fee_master_usage($db,array_column($candidates,'id'),true),static fn($row)=>$row['can_delete']));
 }
 
