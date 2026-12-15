@@ -2,7 +2,14 @@
 require_once __DIR__.'/filter_choices.php';
 function report_multiple_normalize(mysqli $db,array &$source,?array $catalog=null):array{
     $classes=[];$bounds=($GLOBALS['app_unit_id']??1)===0?[1,12]:report_query_level_bounds();foreach(range(...$bounds) as $level)$classes['tingkat:'.$level]='Tingkat '.$level;
-    foreach(($catalog['classes']??report_classes($db)) as $class)$classes['rombel:'.$class['id']]=$class['label'];
+    $usePsbDefault = ($source['template'] ?? '') === 'psb' && !array_key_exists('kelas', $source);
+    $psbClasses = [];
+    foreach ($catalog['classes'] ?? report_classes($db) as $class) {
+        $key = 'rombel:'.$class['id'];
+        $classes[$key] = $class['label'];
+        if ($usePsbDefault && class_kind($class) === 'psb') $psbClasses[] = $key;
+    }
+    if ($psbClasses) $source['kelas'] = $psbClasses;
     $years=array_column($catalog['years']??report_years($db),'label','label');
     $operatorPicker=in_array($source['template']??'',['penerimaan','tabungan-siswa','setoran','kas-tabungan'],true)||isset($source['operator']);
     $operators=$catalog['operators']??($operatorPicker?(($source['template']??'')==='tabungan-siswa'?savings_operator_options($db,false):array_column(report_operator_options($db),'nama','id')):[]);

@@ -24,7 +24,7 @@ $koneksi->begin_transaction(MYSQLI_TRANS_START_READ_ONLY|MYSQLI_TRANS_START_WITH
 try{
     foreach([1,2,3,0] as $unit){
         unit_set_context($koneksi,$unit);
-        $filters=report_filters($koneksi,['template'=>'psb','siswa_status'=>'all']);
+        $filters=report_filters($koneksi,['template'=>'psb','siswa_status'=>'all','kelas'=>'*']);
         $report=report_build($koneksi,'psb',$filters);
         $reference=report_build($koneksi,'per-item',report_filters($koneksi,['template'=>'per-item','kategori'=>'psb','siswa_status'=>'all']));
         psb_check(psb_positions($report)===psb_positions($reference),'PSB positions differ from official report, unit '.$unit);
@@ -41,15 +41,25 @@ try{
         if($report['rows'])$caseQueries[]=['q'=>(string)$report['rows'][0]['nis']];
         if($report['rows'])$caseQueries[]=['kelas'=>['tingkat:'.(int)$report['rows'][0]['tingkat']]];
         foreach($caseQueries as $query){
-            $f=report_filters($koneksi,array_replace(['template'=>'psb','siswa_status'=>'all'],$query));
+            $f=report_filters($koneksi,array_replace(['template'=>'psb','siswa_status'=>'all','kelas'=>'*'],$query));
             $actual=report_build($koneksi,'psb',$f);
             $refFilters=$f;$refFilters['_template']='per-item';$refFilters['kategori']='psb';unset($refFilters['_multi']['kategori'],$refFilters['_multi']['tahun_ajaran']);
             $ref=report_build($koneksi,'per-item',$refFilters);
             psb_check(psb_positions($actual)===psb_positions($ref),'Filter equivalence, unit '.$unit.' '.json_encode($query));
         }
-        $active=report_build($koneksi,'psb',report_filters($koneksi,['template'=>'psb']));
+        $defaultFilters=report_filters($koneksi,['template'=>'psb']);
+        $active=report_build($koneksi,'psb',$defaultFilters);
         $source=mh_students_source($koneksi);
         $psbClasses=array_column(hp_rows($koneksi,"SELECT id FROM master_kelas WHERE jenis='psb' AND is_active=1"),'id');
+        if ($psbClasses) {
+            $selected=report_multiple_values($defaultFilters,'kelas');
+            $expected=array_map(static fn($id)=>'rombel:'.$id,$psbClasses);
+            sort($selected);
+            sort($expected);
+            psb_check($selected===$expected,'The default filter must select PSB classes in the report scope.');
+            psb_check(count(array_filter($active['rows'], static fn($row)=>in_array('rombel:'.$row['master_kelas_id'],$expected,true)))
+                === count($active['rows']),'The default report includes a student outside the PSB classes.');
+        }
         foreach ($psbClasses as $classId) {
             $roster=hp_rows($koneksi,"SELECT s.id,s.NO_INDUK FROM $source s
                 JOIN siswa original_student ON original_student.id=s.id AND original_student.unit_id=s.unit_id WHERE s.master_kelas_id=?
