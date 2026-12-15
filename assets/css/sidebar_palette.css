@@ -17,7 +17,6 @@ html[data-theme][data-palette] .sidebar .sidebar-unit-form[data-operational-unit
 html[data-theme][data-palette] .sidebar .sidebar-unit-heading{color:var(--nav-text);}
 html[data-theme][data-palette] .sidebar .sidebar-unit-heading-icon,html[data-theme][data-palette] .sidebar .sidebar-unit-kicker{color:var(--nav-accent);background:rgba(var(--nav-rgb),.12);border-color:rgba(var(--nav-rgb),.25);}
 html[data-theme][data-palette] .sidebar .sidebar-unit-kicker>span{background:var(--nav-accent);box-shadow:0 0 0 4px rgba(var(--nav-rgb),.12);}
-html[data-theme][data-palette] .sidebar .sidebar-unit-form small{color:var(--nav-muted);}
 html[data-theme][data-palette] .sidebar .sidebar-unit-segments{background:rgba(0,0,0,.12);border-color:rgba(var(--nav-rgb),.2);}
 html[data-theme][data-palette] .sidebar .sidebar-unit-choice{color:var(--nav-muted);border-right-color:rgba(var(--nav-rgb),.16);}
 html[data-theme][data-palette] .sidebar .sidebar-unit-choice:hover:not(:disabled){color:#fff;background:rgba(var(--nav-rgb),.14);}

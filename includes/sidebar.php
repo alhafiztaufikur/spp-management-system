@@ -204,8 +204,10 @@ document.addEventListener('DOMContentLoaded', function () {
     <form action="<?= $root ?>unit_switch.php" method="post" class="sidebar-unit-form" data-operational-unit="<?= $activeUnit ?>">
       <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION['csrf_unit_switch'],ENT_QUOTES,'UTF-8') ?>">
       <input type="hidden" name="next" value="<?= htmlspecialchars($unitSwitchNext,ENT_QUOTES,'UTF-8') ?>">
-      <span class="sidebar-unit-kicker"><span aria-hidden="true"></span> <?= htmlspecialchars(strtoupper($roleLabel),ENT_QUOTES,'UTF-8') ?></span>
-      <label for="sidebar-unit-select" class="sidebar-unit-heading">Unit operasional</label>
+      <div class="sidebar-unit-header">
+        <label for="sidebar-unit-select" class="sidebar-unit-heading">Unit operasional</label>
+        <span class="sidebar-unit-kicker"><span aria-hidden="true"></span> <?= htmlspecialchars(strtoupper($roleLabel),ENT_QUOTES,'UTF-8') ?></span>
+      </div>
       <span class="sidebar-unit-select-wrap">
         <select id="sidebar-unit-select" name="unit_id" data-native-select onchange="clearAuthorizationPrintSelection();this.form.submit()">
           <?php if ($transactionUnitOnly && $activeUnit === 0): ?><option value="" selected disabled>Pilih unit</option><?php endif; ?>
@@ -224,7 +226,6 @@ document.addEventListener('DOMContentLoaded', function () {
         <?php endforeach; ?>
       </div>
       <noscript><button type="submit" class="btn btn-primary btn-sm">Pilih unit</button></noscript>
-      <small><?= $current === 'role_management.php' ? 'Kelola akun sesuai unit terpilih.' : ($transactionUnitOnly ? 'Pilih satu unit untuk transaksi.' : ($activeUnit === 0 ? 'Semua Unit: pemantauan dan rekap.' : 'Pilih satu unit operasional.')) ?></small>
     </form>
   </div>
   <?php endif; ?>
