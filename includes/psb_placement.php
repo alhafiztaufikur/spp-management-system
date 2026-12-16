@@ -85,7 +85,8 @@ function psb_placement_apply(mysqli $db, string $nis, int $targetId, string $yea
     $id = (int)$student['id'];
     $update->bind_param('sidii', $level, $targetId, $spp, $id, $unit); $update->execute(); $update->close();
     $sync = null;
-    $placement = class_sync_student_current_year($db, $nis, $targetId, $spp, (float)$student['POMG'], true, $sync);
+    $start = intake_billing_setting($db,$id,$year)['start_month']??null;
+    $placement = class_sync_student_current_year($db, $nis, $targetId, $spp, (float)$student['POMG'], true, $sync, $start);
     if (!$placement) throw new RuntimeException('Penempatan tahun berjalan tidak berhasil disimpan.');
     spp_sync_student_discount($db, $nis, (float)$student['potongan_spp_nominal'], $placement);
     $restoredKomite = $restoreId ? psb_restore_corrected_komite($db, $student, $restoreId, $target['label']) : [];

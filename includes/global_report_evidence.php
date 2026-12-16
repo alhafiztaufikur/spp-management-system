@@ -77,6 +77,7 @@ function report_annual_evidence(mysqli $db,array $f): array {
     if($category==='daftar_ulang')foreach(hp_rows($db,'SELECT t.*,COALESCE(SUM(d.jumlah),0) paid FROM tagihan_daftar_ulang t LEFT JOIN bayar_du d ON d.tagihan_daftar_ulang_id=t.id AND d.unit_id=t.unit_id WHERE t.tahun_ajaran_snapshot=? GROUP BY t.id',[$year]) as $b)$bills[$b['no_induk']]=$b;
     $nativePsb=[];if($category==='psb')foreach(hp_rows($db,'SELECT NO_INDUK,SUM(U_PSB) paid FROM bayar WHERE U_PSB<>0'.report_debt_nis_condition($db,$debtNis,'NO_INDUK').' GROUP BY NO_INDUK') as $p)$nativePsb[$p['NO_INDUK']]=(float)$p['paid'];
     $rows=[];$duCoverage=$category==='daftar_ulang'?du_psb_states($db,$year):[];
+    $duIntakes=$category==='daftar_ulang'?intake_billing_year_settings($db,$year):[];
     $studentSource = 'siswa';
     if ($category === 'psb') {
         require_once __DIR__.'/migrated_history.php';
@@ -101,6 +102,12 @@ function report_annual_evidence(mysqli $db,array $f): array {
         $label=$category==='psb'?class_label($s):(($placement['kelas_rombel_snapshot']??'')?:($native['kelas_snapshot']??$placement['kelas']??$credit['class']??'Tidak tercatat'));
         $row=['nis'=>$nis,'student_id'=>(int)$s['id'],'unit_id'=>(int)$s['unit_id'],'nis_diknas'=>$s['NO_induk_diknas']??'','nama'=>$s['NAMA'],'kelas'=>$label,'master_kelas_id'=>$category==='psb'?$s['master_kelas_id']:($native['master_kelas_id']??$placement['master_kelas_id']??0),'tingkat'=>$category==='psb'?$s['KELAS']:($native['kelas_snapshot']??$placement['kelas']??$label),'periode'=>$category==='psb'?'Sekali saat masuk':$year,'tagihan'=>$bill,'terbayar'=>$paid,'sisa'=>$known?($cancelled?0.0:max(0,$bill-$paid)):null,'status'=>$status,'_status'=>$status,'_incomplete'=>!$known];
         if(!empty($duCoverage[$s['unit_id'].'|'.$nis]['covered_psb'])){$row['tagihan']=null;$row['terbayar']=0.0;$row['sisa']=0.0;$row['status']=$row['_status']='Tercakup PSB';$row['_du_status']='covered_psb';$row['_incomplete']=false;}
+        if (!$native && $paid<=.001 && ($duIntakes[(int)$s['id']]['admission_kind']??null)==='transfer') {
+            $row['tagihan']=null;
+            $row['sisa']=0.0;
+            $row['status']=$row['_status']='Tidak Ditagihkan';
+            $row['_incomplete']=false;
+        }
         $row['tanggal_dibuat']=$source?null:$s['created_at'];
         if(report_class_matches_row($f,$row))$rows[]=$row;
     }
@@ -398,6 +405,8 @@ function report_monthly_evidence(mysqli $db,string $category,array $months,array
         $cells[$nis][$period]['paid']+=$payment['paid']/100;
     }
     $coverage=lful_monthly_coverage_snapshot($db,array_map('strval',array_keys($students)),$category,$periods);
+    $monthlyIntakes=[];
+    foreach ($years as $academicYear) $monthlyIntakes[$academicYear]=intake_billing_year_settings($db,$academicYear);
     $openingDebts=[];
     if($coverage['coverage'])foreach(hp_rows($db,"SELECT d.review_id,dm.component,dm.period,t.nominal_tagihan,t.status,COALESCE(SUM(p.nominal_snapshot),0) paid FROM legacy_debts d JOIN legacy_debt_masters dm ON dm.id=d.master_id AND dm.unit_id=d.unit_id JOIN tagihan_biaya_lain t ON t.id=d.bill_id AND t.unit_id=d.unit_id LEFT JOIN bayar_biaya_lain p ON p.tagihan_biaya_lain_id=t.id AND p.unit_id=t.unit_id GROUP BY d.id,t.id") as $debt){
         $key=$debt['review_id'].'|'.$debt['component'].'|'.$debt['period'];
@@ -413,6 +422,10 @@ function report_monthly_evidence(mysqli $db,string $category,array $months,array
                     $legacyStudent=$coverage['students'][$nis]??null;
                     $isHistorical=(bool)$legacyStudent;
                     $p=['bill'=>$isHistorical?null:0.0,'paid'=>0.0,'status'=>$isHistorical?'unknown':'unbilled','native'=>false,'unissued'=>!$isHistorical];
+                    $intakeMonth=$monthlyIntakes[$row['tahun_ajaran']][(int)$row['student_id']]['start_month']??null;
+                    if ($intakeMonth && intake_billing_before_month(substr($period,5),$intakeMonth)) {
+                        $p=['bill'=>0.0,'paid'=>0.0,'remaining'=>0.0,'status'=>'unbilled','native'=>false];
+                    }
                 }
                 $legacyStudent=$coverage['students'][$nis]??null;$explicit=$legacyStudent?($coverage['coverage'][$legacyStudent['student_id']][$category][$period]??null):null;
                 if(empty($p['native'])&&$explicit){

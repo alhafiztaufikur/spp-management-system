@@ -425,7 +425,11 @@ function class_sync_student_current_year(
         }
     }
     if($placementId>0)du_bind_advance_placement($db,$placementId);
-    if($placementId>0){require_once __DIR__.'/spp_advance.php';spa_sync_student($db,$noInduk);}
+    if ($placementId>0 && (!intake_billing_transfer($db,$noInduk,$academicLabel)
+        || intake_billing_published($db,$noInduk,$academicLabel))) {
+        require_once __DIR__.'/spp_advance.php';
+        spa_sync_student($db,$noInduk);
+    }
     if($placementId>0&&du_psb_schema_ready($db))du_psb_reconcile($db,$academicLabel,(int)($_SESSION['admin_id']??0),$placementId);
     if($placementId>0&&!empty($GLOBALS['sout_returning_nis'][$db->thread_id][$noInduk])){
         require_once __DIR__.'/student_out.php';sout_complete_return($db,(int)$GLOBALS['sout_returning_nis'][$db->thread_id][$noInduk],$placementId);

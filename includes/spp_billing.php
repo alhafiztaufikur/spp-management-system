@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__.'/intake_billing.php';
 require_once __DIR__.'/legacy_operational_read.php';
 
 require_once __DIR__ . '/daftar_ulang.php';
@@ -395,7 +396,7 @@ function spp_publish_placement_periods(mysqli $db,int $masterYearId,array $maste
     return ['created'=>$created,'existing'=>$skipped,'legacy_covered'=>$legacyCovered];
 }
 
-function spp_publish_students(mysqli $db, int $masterYearId, array $students, array $startMonths = [], bool $useLegacyTariffs = false): array {
+function spp_publish_students(mysqli $db, int $masterYearId, array $students, array $startMonths = [], bool $useLegacyTariffs = false, bool $intakeOnly = false): array {
     $selected=[]; foreach($students as $nis){$nis=trim((string)$nis);if($nis!=='')$selected[$nis]=$nis;}
     if(!$selected) throw new RuntimeException('Pilih minimal satu siswa untuk penerbitan SPP.');
     $stmt=$db->prepare('SELECT mst.status,ta.id tahun_ajaran_id,ta.label FROM master_spp_tahun mst JOIN tahun_ajaran ta ON ta.id=mst.tahun_ajaran_id WHERE mst.id=? FOR UPDATE');
@@ -408,26 +409,38 @@ function spp_publish_students(mysqli $db, int $masterYearId, array $students, ar
     $rates=spp_master_rates($db,$masterYearId);
     $allLegacy=true;foreach(array_keys($selected) as $nis)if(lop_tariff($db,(string)$nis,(string)$master['label'])===null){$allLegacy=false;break;}
     [$firstLevel]=unit_level_bounds();
-    foreach($rates as $level=>$rate)if($level!==$firstLevel&&$rate<=0&&!$allLegacy)throw new RuntimeException('Lengkapi tarif dasar kelas '.$level.' sebelum menerbitkan.');
+    if (!$intakeOnly) foreach($rates as $level=>$rate)if($level!==$firstLevel&&$rate<=0&&!$allLegacy)throw new RuntimeException('Lengkapi tarif dasar kelas '.$level.' sebelum menerbitkan.');
     if($useLegacyTariffs)foreach(array_keys($selected) as $nis)if(lop_tariff($db,(string)$nis,(string)$master['label'])===null)throw new RuntimeException('Tarif Legacy siswa belum disahkan.');
     spp_sync_active_placement_rates($db, (int)$master['tahun_ajaran_id'], $rates, array_keys($selected));
     $months=array_column(spp_academic_periods((string)$master['label']),'bulan');
     $created=0;$skipped=0;$legacyCovered=0;$beforeTransition=0;$ineligible=[];
-    $find=$db->prepare("SELECT sta.id,sta.no_induk,sta.kelas,sta.master_kelas_id,sta.kelas_rombel_snapshot,sta.spp_covered_by_psb,sta.komite_mulai_bulan,s.potongan_spp_nominal,s.is_active
+    $find=$db->prepare("SELECT sta.id,sta.no_induk,sta.kelas,sta.master_kelas_id,sta.kelas_rombel_snapshot,sta.spp_covered_by_psb,sta.komite_mulai_bulan,s.id AS student_id,s.potongan_spp_nominal,s.is_active
       FROM siswa_tahun_ajaran sta JOIN siswa s ON s.NO_INDUK=sta.no_induk AND s.unit_id=sta.unit_id
       WHERE sta.status<>'dibatalkan' AND sta.tahun_ajaran_id=? AND sta.no_induk=? AND s.is_active=1 AND s.legacy_pending=0 AND CAST(sta.kelas AS UNSIGNED) " . unit_level_between_sql() . " LIMIT 1 FOR UPDATE");
     foreach(array_keys($selected) as $nis){
         $yearId=(int)$master['tahun_ajaran_id'];$find->bind_param('is',$yearId,$nis);$find->execute();$placement=$find->get_result()->fetch_assoc();
-        if(!$placement){$ineligible[]=$nis;continue;}
+        if(!$placement){
+            if ($intakeOnly) throw new DomainException('Penempatan aktif tidak ditemukan.');
+            $ineligible[]=$nis;continue;
+        }
+        $intake = intake_billing_setting($db,(int)$placement['student_id'],$master['label'],true);
+        if ($intakeOnly && !$intake) throw new DomainException('Pengaturan penerimaan siswa belum disimpan.');
+        if ($intakeOnly && (float)($rates[(int)$placement['kelas']]??0)<=.001
+            && lop_tariff($db,(string)$nis,$master['label'])===null
+            && !intake_billing_published($db,(string)$nis,$master['label'])) {
+            throw new DomainException('Tarif dasar SPP kelas siswa belum disiapkan. Tetapkan tarif di Master Penerbitan SPP.');
+        }
         // Manual Legacy activation creates only a placement. Explicit publication prepares
         // its Komite pair too; INSERT IGNORE preserves existing bills and paid snapshots.
         require_once __DIR__.'/komite_billing.php';
         if(isset($startMonths[$nis])){
             if(!in_array((string)$startMonths[$nis],$months,true))throw new RuntimeException('Bulan mulai tagihan tidak valid.');
+            if ($intake) intake_billing_save($db,(int)$placement['student_id'],(string)$nis,$master['label'],
+                $intake['admission_kind'],(int)$intake['source_class_id'],(string)$startMonths[$nis]);
             komite_set_start_month($db,(int)$placement['id'],(string)$startMonths[$nis],false);
         }
+        $emitted=spp_publish_placement_periods($db,$masterYearId,$master,$placement,$rates,(string)($startMonths[$nis]??$intake['start_month']??$placement['komite_mulai_bulan']??'07'));
         komite_sync_placement($db,(int)$placement['id']);
-        $emitted=spp_publish_placement_periods($db,$masterYearId,$master,$placement,$rates,(string)($startMonths[$nis]??$placement['komite_mulai_bulan']??'07'));
         $created+=$emitted['created'];$skipped+=$emitted['existing'];$legacyCovered+=$emitted['legacy_covered'];
     }
     $find->close();
@@ -474,6 +487,15 @@ function spp_published_period_status(mysqli $db, string $noInduk, string $month,
     $legacySelected=lb_spp_credit($db,$noInduk,$month,$year);
     $status=['ok'=>true,'billing_rule_version'=>LB_RULE_VERSION,'legacy_paid'=>$legacySelected,'status'=>'payable','code'=>'payable','lock_spp'=>false,'title'=>'','message'=>'','amount_label'=>'','selected'=>['bulan'=>$month,'tahun'=>$year,'label'=>$label,'tariff'=>$total,'paid'=>$paid,'remaining'=>max(0,$total-$paid)],'blocking_period'=>null];
     if(!$selected){require_once __DIR__.'/legacy_full_read.php';if(lful_is_covered($db,$noInduk,'spp',$year.'-'.str_pad($month,2,'0',STR_PAD_LEFT)))return array_merge($status,['status'=>'not_payable','code'=>'legacy_covered','lock_spp'=>true,'title'=>'Periode Legacy','message'=>'Periode '.$label.' berada pada histori/peralihan Legacy; tidak diterbitkan ulang sebagai tagihan baru.','amount_label'=>'Histori Legacy · kewajiban tidak tercatat']);}
+    if (!$selected) {
+        $academic = du_academic_year_label((int)$month,(int)$year);
+        foreach (intake_billing_student_settings($db,$noInduk) as $intake) {
+            if ($intake['academic_year'] === $academic && intake_billing_before_month($month,$intake['start_month'])) {
+                return array_merge($status,['status'=>'not_payable','code'=>'before_intake','lock_spp'=>true,
+                    'title'=>'Sebelum awal tagihan','message'=>'SPP dan Komite mulai '.spp_month_label($intake['start_month']).'.']);
+            }
+        }
+    }
     if (!$selected) return array_merge($status,['status'=>'not_published','code'=>'not_published','lock_spp'=>true,'title'=>'Tagihan SPP belum terbit','message'=>'SPP '.$label.' belum tersedia.','amount_label'=>'Pilih bulan lain atau hubungi admin.']);
     if(in_array($selected['status'],['covered_psb','waived','cancelled'],true)){
         $labels=['covered_psb'=>['Tercakup Uang PSB','SPP '.$label.' tercakup Uang PSB tahun pertama. Tidak perlu dibayar terpisah.'],'waived'=>['Potongan Penuh','SPP '.$label.' memiliki potongan penuh.'],'cancelled'=>['Tagihan Dibatalkan','SPP '.$label.' telah dibatalkan.']];

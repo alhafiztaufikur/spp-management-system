@@ -82,11 +82,17 @@ foreach([1,2,3] as $unit){
     [, $html]=rp_http($session['id'],"master_kelas.php?source_year_id=$targetYear&source_level=$nextLevel");rp_assert(str_contains($html,$nis)&&str_contains($html,'Tahun ajaran ini belum berjalan'),'Future roster hidden');
     [, $html]=rp_http($session['id'],'master_kelas.php?promotion_lookup='.$nis);rp_assert(str_contains($html,$years[1]['label'])&&str_contains($html,$nis),'Cross-year search missing');
     $blocked=false;try{promotion_context($koneksi,$targetYear);}catch(Throwable $e){$blocked=true;}rp_assert($blocked,'Future year can be promoted again');
-    // Return to PSB with payment and future placement. No correction checks or cancellation.
+    // The past or future DU and the Komite snapshots stay intact when the student returns to PSB.
     $beforeBills=$koneksi->query("SELECT id,nominal_tagihan,status FROM tagihan_komite WHERE no_induk='$nis' ORDER BY id")->fetch_all(MYSQLI_ASSOC);
-    $editStudent['master_kelas_id']=$psb;$editStudent['psb']=500000;$saveStudentEdit($editStudent);
+    $duBefore=hp_rows($koneksi,'SELECT id, tahun_ajaran_snapshot, nominal_tagihan, status FROM tagihan_daftar_ulang WHERE no_induk=? ORDER BY id',[$nis]);
+    $editStudent['master_kelas_id']=$psb;$editStudent['psb']=500000;$editStudent['confirm_psb_du']='1';$saveStudentEdit($editStudent);
     $psbStudent=$koneksi->query("SELECT * FROM siswa WHERE id=$studentId")->fetch_assoc();rp_assert($psbStudent['KELAS']==='0'&&(int)$psbStudent['asal_psb']===1,'Direct regular to PSB blocked');
     rp_assert($beforeBills===$koneksi->query("SELECT id,nominal_tagihan,status FROM tagihan_komite WHERE no_induk='$nis' ORDER BY id")->fetch_all(MYSQLI_ASSOC),'PSB transition changed old bills');
+    foreach ($duBefore as &$bill) {
+        if ($bill['tahun_ajaran_snapshot'] === du_current_academic_year()) $bill['status'] = 'cancelled';
+    }
+    unset($bill);
+    rp_assert($duBefore===hp_rows($koneksi,'SELECT id, tahun_ajaran_snapshot, nominal_tagihan, status FROM tagihan_daftar_ulang WHERE no_induk=? ORDER BY id',[$nis]),'Only the current DU may be cancelled');
     rp_assert((int)$koneksi->query("SELECT COUNT(*) FROM siswa_tahun_ajaran WHERE no_induk='$nis' AND status='aktif'")->fetch_row()[0]===0,'PSB retains active regular placement');
     [$code]=rp_http($session['id'],'siswa/koreksi_psb.php',['csrf_token'=>$session['csrf'],'_operational_unit'=>$unit]);rp_assert($code===410,'Retired correction endpoint active');
     $editStudent['master_kelas_id']=$out;$saveStudentEdit($editStudent);$row=$koneksi->query("SELECT * FROM siswa WHERE id=$studentId")->fetch_assoc();rp_assert($row['KELAS']==='OUT'&&!(int)$row['is_active'],'Out not archived');

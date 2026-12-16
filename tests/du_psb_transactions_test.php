@@ -45,6 +45,15 @@ foreach([1=>1,2=>7,3=>10] as $unit=>$first){
         lf_query($db,'INSERT INTO tagihan_daftar_ulang(tahun_ajaran_id,penempatan_id,master_daftar_ulang_id,no_induk,kelas_snapshot,tahun_ajaran_snapshot,nominal_awal,nominal_tagihan) VALUES(?,?,?,?,?,?,1000000,1000000)',[$yearId,$placement,$master,$nis,(string)$first,$year]);$bill=(int)$db->insert_id;
         $db->query('SET @legacy_full_apply=1');lf_query($db,"INSERT INTO bayar(NO_INDUK,TGL_BYR,BULAN,TAHUN,user_id,total_jumlah) VALUES(?,'2026-10-27','Oktober','2026','1',100000)",[$nis]);$cash=(int)$db->insert_id;
         lf_query($db,'INSERT INTO bayar_du(bayar_id,tagihan_daftar_ulang_id,no_induk,kelas,th_ajaran,jumlah) VALUES(?,?,?,?,?,100000)',[$cash,$bill,$nis,(string)$first,$year]);$db->query('SET @legacy_full_apply=0');$cashBefore=hp_one($db,'SELECT * FROM bayar WHERE id=?',[$cash]);
+        $beforeCancel = hp_one($db, 'SELECT * FROM tagihan_daftar_ulang WHERE id=?', [$bill]);
+        $paidCancellationBlocked = false;
+        try {
+            du_cancel_current_bill_for_psb($db, $unit, $nis);
+        } catch (RuntimeException $e) {
+            $paidCancellationBlocked = str_contains($e->getMessage(), 'sudah menerima pembayaran');
+        }
+        dpt_check($paidCancellationBlocked, 'Moving to PSB rejects partially paid DU with an explanation');
+        dpt_check(hp_one($db, 'SELECT * FROM tagihan_daftar_ulang WHERE id=?', [$bill]) === $beforeCancel, 'Rejected PSB transition preserves the DU bill');
         lb_cache($db,true);$conflict=du_psb_reconcile($db,$year,1);dpt_check($conflict['conflicts']>=1&&!du_psb_state($db,$nis,$year)['covered_psb'],'Existing separate bill is a conflict');
         $billBefore=hp_one($db,'SELECT * FROM tagihan_daftar_ulang WHERE id=?',[$bill]);du_psb_reconcile($db,$year,1);dpt_check(hp_one($db,'SELECT * FROM tagihan_daftar_ulang WHERE id=?',[$bill])===$billBefore,'Conflict reconciliation preserves bill exactly');
         lf_query($db,"UPDATE tagihan_daftar_ulang SET status='cancelled',cancel_reason='Uji koreksi' WHERE id=?",[$bill]);lb_cache($db,true);dpt_check(du_psb_state($db,$nis,$year)['conflict'],'Cancelled bill is preserved as evidence');

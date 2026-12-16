@@ -38,6 +38,13 @@ function general_debt_coverage(mysqli $db,string $type,string $month,string $yea
         $state=$r['status']==='cancelled'?'dibatalkan':($r['status']==='waived'?'tidak_ditagihkan':((float)$r['paid']+.001>=(float)$r['nominal_tagihan']?'lunas':((float)$r['paid']>0?'cicilan':'belum_bayar')));
         $counts[$state]=($counts[$state]??0)+1;
     }}finally{if((int)$GLOBALS['app_unit_id']!==$scope)unit_set_context($db,$scope);}
+    if ($type==='belum_du') foreach (intake_billing_year_settings($db,$academic) as $intake) {
+        $key=$intake['unit_id'].'|'.$intake['student_id'];
+        if ($intake['admission_kind']==='transfer' && isset($students[$key]) && !isset($found[$key])) {
+            $found[$key]=true;
+            $counts['tidak_ditagihkan']=($counts['tidak_ditagihkan']??0)+1;
+        }
+    }
     $counts[$type==='belum_du'?'unissued':'no_bill']=count(array_diff_key($students,$found));return $counts;
 }
 function general_coverage_text(array $coverage):string {

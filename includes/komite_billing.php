@@ -12,7 +12,7 @@ function komite_academic_year(string $month, string $year): string {
 /** Tagihan dibuat dari penempatan yang tersimpan, tanpa bergantung pada penerbitan SPP. */
 function komite_sync_placement(mysqli $db, int $placementId): int {
     require_once __DIR__.'/student_out.php';
-    $stmt = $db->prepare('SELECT sta.*,ta.label,s.POMG FROM siswa_tahun_ajaran sta JOIN tahun_ajaran ta ON ta.id=sta.tahun_ajaran_id JOIN siswa s ON s.NO_INDUK=sta.no_induk AND s.unit_id=sta.unit_id WHERE sta.id=? FOR UPDATE');
+    $stmt = $db->prepare('SELECT sta.*,ta.label,s.POMG,s.id AS student_id FROM siswa_tahun_ajaran sta JOIN tahun_ajaran ta ON ta.id=sta.tahun_ajaran_id JOIN siswa s ON s.NO_INDUK=sta.no_induk AND s.unit_id=sta.unit_id WHERE sta.id=? FOR UPDATE');
     $stmt->bind_param('i', $placementId); $stmt->execute();
     $placement = $stmt->get_result()->fetch_assoc(); $stmt->close();
     if($placement&&!empty(sout_student($db,(string)$placement['no_induk'])['is_out']))return 0;
@@ -20,7 +20,12 @@ function komite_sync_placement(mysqli $db, int $placementId): int {
     if (!$placement || in_array($placement['status'],['lulus','dibatalkan'],true)
         || (int)$placement['kelas'] < $firstLevel || (int)$placement['kelas'] > $lastLevel) return 0;
     $periods = spp_academic_periods((string)$placement['label']);
-    $start = (string)($placement['komite_mulai_bulan'] ?? '07');
+    $intake = intake_billing_setting($db,(int)$placement['student_id'],$placement['label']);
+    $start = $intake['start_month'] ?? $placement['komite_mulai_bulan'] ?? '07';
+    $issued = $intake ? array_fill_keys(array_column(hp_rows($db,"SELECT CONCAT(tahun,'-',bulan) AS period
+        FROM tagihan_spp WHERE no_induk=? AND tahun_ajaran_id=? AND status<>'cancelled'",
+        [$placement['no_induk'],$placement['tahun_ajaran_id']]),'period'),true) : [];
+    if ($intake && !$issued) return 0;
     $startIndex = 0;
     foreach ($periods as $index => $period) if ($period['bulan'] === $start) { $startIndex = $index; break; }
     $rate = (float)$placement['komite_snapshot'];
@@ -43,6 +48,7 @@ function komite_sync_placement(mysqli $db, int $placementId): int {
         if($resume&&$period['tahun'].'-'.$period['bulan']<substr($resume,0,7))continue;
         if(sout_period_blocked($db,(string)$placement['no_induk'],'komite',$period['tahun'].'-'.$period['bulan']))continue;
         if ($index < $startIndex) continue;
+        if ($intake && !isset($issued[$period['tahun'].'-'.$period['bulan']])) continue;
         $yearId = (int)$placement['tahun_ajaran_id'];
         $nis = (string)$placement['no_induk'];
         $class = (string)$placement['kelas_rombel_snapshot'];

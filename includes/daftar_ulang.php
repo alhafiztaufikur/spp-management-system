@@ -2,6 +2,9 @@
 require_once __DIR__.'/legacy_billing.php';
 require_once __DIR__.'/du_psb.php';
 require_once __DIR__.'/du_advance.php';
+require_once __DIR__.'/intake_billing.php';
+
+const DU_CANCEL_REASON_MOVE_TO_PSB = 'Koreksi pendaftaran awal PSB: pindah ke rombel PSB';
 
 function du_academic_year_label(int $month, int $year): string {
     if ($month < 1 || $month > 12 || $year < 2000 || $year > 2200) {
@@ -243,6 +246,37 @@ function du_write_audit(
     $stmt->close();
 }
 
+/** Caller owns the transaction and already holds the student's row lock. */
+function du_cancel_current_bill_for_psb(mysqli $db, int $unitId, string $noInduk): ?string {
+    $year = du_current_academic_year();
+    $row = hp_one($db, "SELECT id, master_daftar_ulang_id FROM tagihan_daftar_ulang
+        WHERE unit_id=? AND no_induk=? AND tahun_ajaran_snapshot=? AND status='open' FOR UPDATE",
+        [$unitId, $noInduk, $year]);
+    if (!$row) return null;
+
+    $id = (int)$row['id'];
+    $bill = du_find_bill_by_id($db, $id, forUpdate: true);
+    if (!$bill) throw new RuntimeException("Tagihan Daftar Ulang TA $year perlu diperiksa sebelum memindahkan siswa ke PSB.");
+    if ($bill['tahun_status'] === 'closed') {
+        throw new RuntimeException("Tagihan Daftar Ulang TA $year berada di tahun ajaran yang sudah ditutup. Hubungi pengelola sistem untuk memeriksanya.");
+    }
+    if ($bill['legacy_paid'] > .001) {
+        throw new RuntimeException("Daftar Ulang TA $year sudah menerima pembayaran Legacy. Hubungi pengelola sistem untuk meninjau pembayaran sebelum memindahkan siswa ke PSB.");
+    }
+    if ($bill['terbayar'] > .001) {
+        throw new RuntimeException("Daftar Ulang TA $year sudah menerima pembayaran. Selesaikan koreksi pembayaran melalui Otorisasi Transaksi sebelum memindahkan siswa ke PSB.");
+    }
+
+    lf_query($db, "UPDATE tagihan_daftar_ulang SET status='cancelled', cancel_reason=? WHERE id=?",
+        [DU_CANCEL_REASON_MOVE_TO_PSB, $id]);
+    $masterId = isset($row['master_daftar_ulang_id']) ? (int)$row['master_daftar_ulang_id'] : null;
+    du_write_audit($db, (int)$bill['tahun_ajaran_id'], $masterId, 'batalkan_du_pindah_psb',
+        ['bill_id'=>$id, 'no_induk'=>$noInduk, 'status'=>$bill['status'], 'nominal_tagihan'=>$bill['nominal_tagihan']],
+        ['bill_id'=>$id, 'status'=>'cancelled', 'cancel_reason'=>DU_CANCEL_REASON_MOVE_TO_PSB], 1);
+    du_psb_invalidate($db);
+    return $year;
+}
+
 function du_student_legacy_amounts(array $student, float $classAmount): array {
     $legacyAmount = (float)($student['DAFTAR_ULANG'] ?? 0);
     $legacyDiscount = (float)($student['potong_du'] ?? 0);
@@ -344,6 +378,7 @@ function du_apply_current_student_override(mysqli $db, string $noInduk): void {
 function du_reconcile_current_student_override(mysqli $db, string $noInduk): array {
     $label = du_current_academic_year();
     $result = ['tahun_ajaran' => $label, 'status' => 'unchanged', 'label' => 'Daftar Ulang'];
+    if (intake_billing_transfer($db, $noInduk, $label)) return $result;
     $source = lb_student($db, $noInduk);
     if ($source && !lb_du_override($db, $noInduk, $label)) return $result;
     $stmt = $db->prepare('SELECT MAX(ta.label) AS latest_year FROM siswa_tahun_ajaran sta JOIN tahun_ajaran ta ON ta.id=sta.tahun_ajaran_id WHERE sta.no_induk=?');
@@ -492,11 +527,34 @@ function du_create_bill_for_placement(mysqli $db, int $placementId, bool $syncLe
     $row = $stmt->get_result()->fetch_assoc();
     $stmt->close();
     if (!$row || $row['placement_status'] !== 'aktif') return null;
+    if (intake_billing_transfer($db, (string)$row['no_induk'], (string)$row['label'])) return null;
     require_once __DIR__.'/student_out.php';
     if(sout_period_blocked($db,(string)$row['no_induk'],'du',(string)$row['label']))return null;
-    if(du_advance_schema_ready($db)){
-        $advance=hp_one($db,'SELECT id FROM tagihan_daftar_ulang WHERE no_induk=? AND tahun_ajaran_id=? AND penempatan_asal_id IS NOT NULL',[$row['no_induk'],$row['tahun_ajaran_id']]);
-        if($advance){du_bind_advance_placement($db,$placementId);return (int)$advance['id'];}
+    if (du_advance_schema_ready($db)) {
+        $advance = hp_one($db, 'SELECT id, kelas_snapshot, status, cancel_reason FROM tagihan_daftar_ulang
+            WHERE no_induk=? AND tahun_ajaran_id=? AND penempatan_asal_id IS NOT NULL',
+            [$row['no_induk'], $row['tahun_ajaran_id']]);
+        if ($advance) {
+            du_bind_advance_placement($db, $placementId);
+            if ($advance['status'] === 'cancelled' && $advance['cancel_reason'] === DU_CANCEL_REASON_MOVE_TO_PSB
+                && $row['label'] === du_current_academic_year() && $row['year_status'] === 'published'
+                && (int)$advance['kelas_snapshot'] === (int)$row['kelas']) {
+                $bill = du_find_bill_by_id($db, (int)$advance['id'], forUpdate: true);
+                if ($bill && (int)$bill['penempatan_id'] === $placementId && $bill['terbayar'] <= .001) {
+                    $restore = $db->prepare("UPDATE tagihan_daftar_ulang SET status='open', cancel_reason=NULL
+                        WHERE id=? AND status='cancelled' AND cancel_reason=?");
+                    $restore->execute([$bill['id'], DU_CANCEL_REASON_MOVE_TO_PSB]);
+                    $reopened = $restore->affected_rows === 1;
+                    $restore->close();
+                    if ($reopened) {
+                        du_write_audit($db, (int)$bill['tahun_ajaran_id'], null, 'aktifkan_du_kembali',
+                            ['bill_id'=>$bill['id'], 'status'=>'cancelled'], ['bill_id'=>$bill['id'], 'status'=>'open'], 1);
+                        du_psb_invalidate($db);
+                    }
+                }
+            }
+            return (int)$advance['id'];
+        }
     }
     du_psb_invalidate($db);
     if (du_psb_initial_grade((int)$row['unit_id'], $row['kelas'])) {
@@ -577,7 +635,10 @@ function du_publish_year_from_active_students(mysqli $db, int $yearId, string $l
             AND NOT EXISTS(SELECT 1 FROM legacy_op_owners o WHERE o.student_id=s.id AND o.unit_id=s.unit_id)
             AND NOT EXISTS(SELECT 1 FROM tagihan_daftar_ulang t WHERE t.tahun_ajaran_id=p.tahun_ajaran_id
                 AND t.unit_id=p.unit_id AND t.no_induk=p.no_induk)", [$yearId]);
+        $transferIntakes = array_column(array_filter(intake_billing_year_settings($db,$label),
+            static fn($row)=>$row['admission_kind']==='transfer'), null, 'NO_INDUK');
         foreach ($candidates as $p) {
+            if (isset($transferIntakes[$p['no_induk']])) continue;
             if (du_psb_initial_grade((int)$p['unit_id'], $p['kelas'])) {
                 $psb = du_psb_state($db, $p['no_induk'], $label, (int)$p['unit_id']);
                 if ($psb['covered_psb'] || $psb['conflict']) continue;

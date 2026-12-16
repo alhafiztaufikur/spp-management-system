@@ -33,6 +33,15 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   function paintRow(context){
     const row=rowFor(context.student_id);if(!row)return;
+    if(context.intake_start){
+      const choice=row.querySelector('select[name^="start_month["]');
+      if(choice)choice.value=context.intake_start;
+      const fixed=row.querySelector('[data-start-month]');
+      if(fixed){
+        fixed.dataset.startMonth=context.intake_start;
+        fixed.textContent=context.periods.find(p=>p.month===context.intake_start)?.label??fixed.textContent;
+      }
+    }
     row.dataset.monthlyRates=JSON.stringify(Object.fromEntries(context.periods.map(p=>{
       const preserved=p.locked&&p.bill_id;
       return [p.month,[preserved?p.before:p.rate,p.custom?(preserved?2:1):0]];
@@ -121,7 +130,12 @@ document.addEventListener('DOMContentLoaded', () => {
     form.elements.student_id.value=current.student_id;form.elements.expected_student_version.value=current.version;
     document.getElementById('sct-student-name').textContent=current.name;
     document.getElementById('sct-student-detail').textContent='NIS '+current.nis+' · '+current.class+' · TA '+current.year;
-    const month=startMonth(rowFor(current.student_id));
+    const month=current.intake_start || startMonth(rowFor(current.student_id));
+    const first= current.intake_start && current.periods.some(p=>p.bill_id)
+      ? current.periods.findIndex(p=>p.month===current.intake_start) : 0;
+    Array.from(start.options).forEach((option,index)=>{option.disabled=index<first;});
+    dialog.querySelector('[data-sct-start-label]').textContent=current.intake_start && !current.periods.some(p=>p.bill_id)
+      ? 'Mulai Tagihan SPP dan Komite' : 'Mulai berlaku';
     const period=current.periods.find(p=>p.month===month)||current.periods[0];start.value=period.period;amount.value=typed(period.rate);
     render();dialog.showModal();amount.focus();amount.select();
   });

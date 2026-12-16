@@ -20,6 +20,7 @@ function spa_roster(mysqli $db,string $year,?array &$readEvidence=null,?int $stu
     $periods=spp_academic_periods($year);$months=array_column($periods,'bulan');
     $periodKeys=array_map(static fn($p)=>$p['tahun'].'-'.$p['bulan'],$periods);$coverage=[];
     foreach(['spp','komite'] as $kind){$snapshot=lful_monthly_coverage_snapshot($db,array_map('strval',array_column($students,'NO_INDUK')),$kind,$periodKeys);$coverage[$kind]=$snapshot['coverage'];$readEvidence[$kind]=$snapshot;}
+    $intakes=intake_billing_year_settings($db,$year,$studentId);
     $plans=[];foreach(hp_rows($db,'SELECT r.*,y.label,s.NO_INDUK,p.master_kelas_id,p.kelas_rombel_snapshot FROM psb_spp_plans r JOIN tahun_ajaran y ON y.id=r.tahun_ajaran_id AND y.unit_id=r.unit_id JOIN siswa s ON s.id=r.student_id AND s.unit_id=r.unit_id LEFT JOIN siswa_tahun_ajaran p ON p.id=r.penempatan_id AND p.unit_id=r.unit_id WHERE y.label=?'.($scopedNis?' AND s.NO_INDUK=?':''),[$year,...$scopedNis]) as $plan)$plans[(int)$plan['student_id']]=$plan;
     foreach(hp_rows($db,"SELECT p.*,y.label FROM siswa_tahun_ajaran p JOIN tahun_ajaran y ON y.id=p.tahun_ajaran_id AND y.unit_id=p.unit_id WHERE y.label IN (?,?) AND p.status<>'dibatalkan'".($scopedNis?' AND p.no_induk=?':''),[$year,$current,...$scopedNis]) as $p)$placements[$p['unit_id'].'|'.$p['no_induk']][$p['label']]=$p;
     $billScope=$scopedNis?' AND t.no_induk=?':'';
@@ -39,7 +40,8 @@ function spa_roster(mysqli $db,string $year,?array &$readEvidence=null,?int $stu
         if($plan&&$plan['label']===$year){$admission=sct_admission_row($plan,['student_id'=>$s['id'],'NAMA'=>$s['NAMA'],'is_active'=>$s['is_active'],'potongan_spp_nominal'=>$s['potongan_spp_nominal']],$plan);$row=array_merge($row??[],$admission);}
         if(!$row)continue;
         // An admission or a projection can have no target-year placement yet.
-        $startMonth=$row['komite_mulai_bulan']??null;
+        $intake=$intakes[(int)$s['id']]??null;
+        $startMonth=($intake && ($p || $plan) ? $intake['start_month'] : null) ?? $row['komite_mulai_bulan']??null;
         $row['komite_mulai_bulan']=in_array($startMonth,$months,true)?$startMonth:$months[0];
         if($bill)$row['penempatan_asal_id']=$bill['penempatan_asal_id'];
         $row=array_merge(['student_id'=>$s['id'],'unit_id'=>$s['unit_id'],'no_induk'=>$s['NO_INDUK'],'NAMA'=>$s['NAMA'],'NO_induk_diknas'=>$s['NO_induk_diknas'],'is_active'=>$s['is_active'],'legacy_pending'=>$s['legacy_pending'],'potongan_spp_nominal'=>$s['potongan_spp_nominal'],'komite_rate'=>$s['POMG'],'issue_reason'=>null],$row);

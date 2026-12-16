@@ -114,6 +114,11 @@ function payment_period_plan(mysqli $db, string $nis, string $mode, string $choi
         JOIN tahun_ajaran y ON y.id=p.tahun_ajaran_id AND y.unit_id=p.unit_id
         WHERE p.no_induk=? AND p.status IN ('aktif','pindah','lulus') ORDER BY p.id", [$nis]);
     $starts = array_column($placements, 'komite_mulai_bulan', 'label');
+    foreach (intake_billing_student_settings($db,$nis) as $intake) {
+        if ($intake['admission_kind']==='psb' || isset($starts[$intake['academic_year']])) {
+            $starts[$intake['academic_year']] = $intake['start_month'];
+        }
+    }
     $years = array_keys($starts);
     foreach (array_keys($bills) as $period) $years[] = lb_payment_year($period);
     $years = array_values(array_unique($years));

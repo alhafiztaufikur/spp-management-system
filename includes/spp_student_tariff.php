@@ -61,11 +61,13 @@ function sct_master_read_bills(mysqli $db,int $masterId): array {
 }
 function sct_context(mysqli $db,array $master,array $student,array $rates,array $bills,?array $coverage=null): array {
     $periods = sct_period_details($db, $master['label'], $student, $rates, $bills, $coverage);
+    $intake = intake_billing_setting($db,(int)$student['student_id'],$master['label']);
     // Year status has its own locked version check; publishing another student must
     // not invalidate this student's unchanged tariff/payment preview.
-    $version=hash('sha256',json_encode([unit_active_id(),(int)$master['id'],(int)$student['student_id'],(int)$student['placement_id'],$student['kelas_rombel_snapshot'],$periods],JSON_THROW_ON_ERROR));
+    $version=hash('sha256',json_encode([unit_active_id(),(int)$master['id'],(int)$student['student_id'],(int)$student['placement_id'],$student['kelas_rombel_snapshot'],$intake,$periods],JSON_THROW_ON_ERROR));
     return ['student_id'=>(int)$student['student_id'],'placement_id'=>(int)$student['placement_id'],'nis'=>(string)$student['no_induk'],
-        'name'=>$student['NAMA'],'class'=>$student['kelas_rombel_snapshot'],'year'=>$master['label'],'version'=>$version,'periods'=>$periods];
+        'name'=>$student['NAMA'],'class'=>$student['kelas_rombel_snapshot'],'year'=>$master['label'],'version'=>$version,'periods'=>$periods,
+        'intake_start'=>$intake['start_month']??null];
 }
 
 function sct_period_details(mysqli $db,string $year,array $student,array $rates,array $bills,?array $coverage=null,bool $summary=false): array {
@@ -164,6 +166,16 @@ function sct_save(mysqli $db,int $masterId,int $studentId,string $start,?string 
     if(!hash_equals($context['version'],$expected))throw new DomainException('Tarif atau pembayaran siswa sudah berubah. Muat ulang dan periksa pratinjau kembali.');
     $keys=array_column($context['periods'],'period');$offset=array_search($start,$keys,true);
     if($offset===false)throw new DomainException('Bulan mulai tidak sesuai tahun ajaran yang dipilih.');
+    $intake = intake_billing_setting($db,$studentId,$master['label'],true);
+    if ($intake) {
+        $month = substr($start,5,2);
+        if (!intake_billing_published($db,(string)$nis,$master['label'])) {
+            intake_billing_save($db,$studentId,(string)$nis,$master['label'],$intake['admission_kind'],(int)$intake['source_class_id'],$month);
+            if ($student['placement_id'] !== null) komite_set_start_month($db,(int)$student['placement_id'],$month,false);
+        } elseif ($offset < array_search($intake['start_month'],array_column($context['periods'],'month'),true)) {
+            throw new DomainException('Pilih bulan pada atau setelah awal tagihan yang sudah diterbitkan.');
+        }
+    }
     $range=array_slice($context['periods'],$offset);$rules=sct_rules($db)[$nis]??[];$changes=0;
     foreach($range as $p){if($p['locked'])continue;$old=$rules[$p['period']]??null;if($amount===null?$old!==null:(!$old||(float)$old['nominal_akhir']!==(float)$amount))$changes++;}
     $write=$amount===null?$db->prepare('DELETE FROM spp_tarif_siswa WHERE student_id=? AND period=?'):$db->prepare('INSERT INTO spp_tarif_siswa(student_id,penempatan_id,rencana_masuk_id,penempatan_asal_id,tahun_ajaran_id,period,nominal_akhir,reason,actor_id) VALUES(?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE nominal_akhir=VALUES(nominal_akhir),reason=VALUES(reason),actor_id=VALUES(actor_id),revision=revision+1');
@@ -202,7 +214,11 @@ function sct_save(mysqli $db,int $masterId,int $studentId,string $start,?string 
         }unset($outcome);
         if($created)$db->query("UPDATE master_spp_tahun SET status='published',published_at=COALESCE(published_at,NOW()) WHERE id=".(int)$masterId." AND status='draft'");
     }
-    require_once __DIR__.'/spp_advance.php';if(spa_ready($db))spa_pair_individual_bills($db,$nis,$yearId);
+    require_once __DIR__.'/spp_advance.php';
+    if (spa_ready($db)) spa_pair_individual_bills($db,$nis,$yearId);
+    if ($intake && $student['placement_id'] !== null && $created) {
+        komite_sync_placement($db,(int)$student['placement_id']);
+    }
     if($changes||$updated||$created)spp_write_audit($db,$masterId,$nis,$amount===null?'reset_tarif_siswa':'simpan_tarif_siswa',
         ['periods'=>$range],['student_id'=>$studentId,'start'=>$start,'nominal_akhir'=>$amount,'reason'=>$reason,'bills'=>$after,'outcomes'=>$outcomes,'rules_changed'=>$changes,'created'=>$created,'locked'=>$locked,'ineligible'=>$ineligible],$updated+$created);
     return ['updated'=>$updated,'created'=>$created,'locked'=>$locked,'ineligible'=>$ineligible,'rules'=>$changes];

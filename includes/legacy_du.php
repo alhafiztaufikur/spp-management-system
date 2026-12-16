@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__.'/intake_billing.php';
 require_once __DIR__.'/legacy_billing.php';
 require_once __DIR__.'/legacy_du_planner.php';
 require_once __DIR__.'/daftar_ulang.php';
@@ -85,6 +86,7 @@ function ldu_plan(mysqli $db,?string $year=null): array {
     foreach(hp_rows($db,'SELECT p.* FROM siswa_tahun_ajaran p JOIN tahun_ajaran y ON y.id=p.tahun_ajaran_id AND y.unit_id=p.unit_id WHERE y.label=?',[$year]) as $p)$placements[$p['unit_id'].'|'.$p['no_induk']]=$p;
     foreach(hp_rows($db,'SELECT * FROM tagihan_daftar_ulang WHERE tahun_ajaran_snapshot=?',[$year]) as $b)$bills[$b['unit_id'].'|'.$b['no_induk']]=$b;
     $coverage=du_psb_states($db,$year);
+    $intakes=intake_billing_year_settings($db,$year);
     foreach($data['students'] as $key=>$s){$current=$live[$key]??null;if(!$current||!(int)$current['is_active']||$s['kind']!=='active')continue;
         if(!empty($coverage[$key]['covered_psb'])){
             $positions[$key]=['unit_id'=>(int)$s['unit_id'],'student_id'=>(int)$s['student_id'],'owner_id'=>(int)$s['id'],'nis'=>$s['NO_INDUK'],'source_identity'=>$s['source_identity'],'batch_id'=>$s['batch_id'],'source_id'=>(int)$s['source_id'],'year'=>$year,'status'=>'covered_psb','known'=>true,'principal_cents'=>null,'paid_cents'=>0,'remaining_cents'=>0,'legacy_paid_cents'=>0,'native_paid_cents'=>0,'proof'=>['known'=>true,'basis'=>'client_psb_policy','reason'=>$coverage[$key]['reason'],'grade'=>(int)$coverage[$key]['placement']['kelas'],'gross'=>null,'discount'=>null,'total'=>null,'source_row_key'=>$s['source_row_key']],'placement'=>$placements[$key]??null,'bill'=>null,'traces'=>[],'recap_row_keys'=>[],'reason'=>null,'can_create'=>false];continue;
@@ -108,6 +110,9 @@ function ldu_plan(mysqli $db,?string $year=null): array {
         elseif(!$bill&&lb_du_override($db,$s['NO_INDUK'],$year)&&($proof['basis']??'')!=='system')$reason='Penetapan DU pengguna dipertahankan; tidak dibuat tagihan dari tarif sumber.';
         elseif(!$bill&&isset($otherDebts[(int)$s['student_id']]))$reason='Penagihan DU Legacy sudah tersedia; tagihan kedua tidak dibuat.';
         if(!empty($coverage[$key]['conflict']))$reason=$coverage[$key]['reason'];
+        if(!$bill && ($intakes[(int)$s['student_id']]['admission_kind']??null)==='transfer') {
+            $reason='Daftar Ulang tidak ditagihkan pada tahun penerimaan siswa pindahan.';
+        }
         $positions[$key]=$position+['unit_id'=>(int)$s['unit_id'],'student_id'=>(int)$s['student_id'],'owner_id'=>(int)$s['id'],'nis'=>$s['NO_INDUK'],'source_identity'=>$s['source_identity'],'batch_id'=>$s['batch_id'],'source_id'=>(int)$s['source_id'],'year'=>$year,'proof'=>$proof,'placement'=>$placement,'bill'=>$bill,'traces'=>$traces,'recap_row_keys'=>$recapRows,'reason'=>$reason,'can_create'=>$reason===null&&!$bill];
     }
     if(getenv('SPP_REQUEST_METRICS')==='1')$GLOBALS['report_read_phases'][]=['phase'=>'du_plan','ms'=>(microtime(true)-$profileStarted)*1000];

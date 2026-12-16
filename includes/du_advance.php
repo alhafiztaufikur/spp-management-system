@@ -38,10 +38,12 @@ function du_target_roster(mysqli $db,string $year):array {
     if(du_advance_schema_ready($db))foreach(hp_rows($db,'SELECT no_induk,kelas_snapshot,penempatan_asal_id FROM tagihan_daftar_ulang
         WHERE tahun_ajaran_snapshot=? AND penempatan_asal_id IS NOT NULL',[$year]) as $b)$pending[$b['no_induk']]=$b;
     [$first,$last]=unit_level_bounds();$out=[];
+    $intakes=intake_billing_year_settings($db,$year);
     $students = 'SELECT s.id,s.unit_id,s.NO_INDUK,s.KELAS FROM siswa s';
     $eligible = $past ? '' : " AND CAST(s.KELAS AS UNSIGNED) BETWEEN ? AND ? AND (m.id IS NULL OR m.jenis='reguler')";
     if (!$past) $students .= ' LEFT JOIN master_kelas m ON m.id=s.master_kelas_id AND m.unit_id=s.unit_id';
     foreach(hp_rows($db,$students.' WHERE s.is_active=1 AND s.legacy_pending=0'.$eligible,$past ? [] : [$first,$last]) as $s){
+        if (($intakes[(int)$s['id']]['admission_kind']??null)==='transfer') continue;
         $nis=$s['NO_INDUK'];$target=$placements[$nis][$year]??null;$source=$placements[$nis][$current]??null;$bill=$pending[$nis]??null;$grade=null;$origin=null;$reason=null;
         if($target){
             if($target['status']==='dibatalkan'||(!$past&&$target['status']!=='aktif'))continue;

@@ -61,7 +61,8 @@ function pspp_save(mysqli $db,int $studentId,string $spp,string $komite,string $
     $changed=0;$locked=0;$outcomes=[];$actor=(int)$_SESSION['admin_id'];$reason='Tarif masuk melalui Master Siswa';
     $rules=sct_rules($db)[$nis]??[];$bills=sct_bill_map($db,(int)$master['id'],true,$nis);
     $periods = spp_academic_periods($year);
-    $startMonth = $placement['komite_mulai_bulan'] ?? '07';
+    $startMonth = intake_billing_setting($db,$studentId,$year)['start_month']
+        ?? $placement['komite_mulai_bulan'] ?? '07';
     $startIndex = array_search($startMonth, array_column($periods, 'bulan'), true);
     $periods = array_slice($periods, $startIndex === false ? 0 : $startIndex);
     foreach($periods as $p){
@@ -112,6 +113,8 @@ function pspp_bind_placement(mysqli $db,int $placementId): int {
     if($plan['penempatan_id']!==null){if((int)$plan['penempatan_id']===$placementId)return 0;return 0;}
     if((int)$p['tahun_ajaran_id']!==(int)$plan['tahun_ajaran_id']||(int)$p['kelas']!==(int)$plan['tingkat'])throw new DomainException('Tahun atau tingkat penempatan berbeda dari rencana SPP–Komite '.$plan['label'].'.');
     if($p['status']==='dibatalkan'||!empty($p['spp_covered_by_psb']))throw new DomainException('Status penempatan bertentangan dengan rencana masuk.');
+    $start = intake_billing_setting($db,(int)$p['student_id'],$p['label'])['start_month']??null;
+    if ($start) komite_set_start_month($db,$placementId,$start,false);
     lf_query($db,'UPDATE psb_spp_plans SET penempatan_id=? WHERE id=?',[$placementId,$plan['id']]);$changed=1;
     foreach(['tagihan_spp','tagihan_komite','spp_tarif_siswa'] as $table){
         $extra=$table==='spp_tarif_siswa'?'':',kelas_rombel_snapshot=?';$params=$table==='spp_tarif_siswa'?[$placementId,$plan['id']]:[$placementId,$p['kelas_rombel_snapshot'],$plan['id']];

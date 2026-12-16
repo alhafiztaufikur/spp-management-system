@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__.'/intake_billing.php';
 /** Client policy, 27 October 2026: first grades include DU in the PSB package. */
 require_once __DIR__.'/units.php';
 const DU_PSB_POLICY_VERSION=1;
@@ -37,6 +38,11 @@ function du_psb_states(mysqli $db,string $year,bool $refresh=false,bool $include
     $placementArgs = $savedOnly ? [$year] : [$year,max('2026/2027',du_current_academic_year())];
     if ($onlyStudent !== null) $placementArgs[] = $onlyStudent;
     $placements=hp_rows($db,"SELECT p.*,y.label,y.status year_status,s.id student_id,s.NAMA,s.NO_induk_diknas,s.is_active,s.DAFTAR_ULANG,s.potong_du,s.tot_du FROM siswa_tahun_ajaran p JOIN tahun_ajaran y ON y.id=p.tahun_ajaran_id AND y.unit_id=p.unit_id JOIN siswa s ON s.NO_INDUK=p.no_induk AND s.unit_id=p.unit_id WHERE y.label=? AND ((p.unit_id=1 AND p.kelas='1') OR (p.unit_id=2 AND p.kelas='7') OR (p.unit_id=3 AND p.kelas='10')) AND $coverage".($onlyStudent!==null?' AND p.no_induk=?':''),$placementArgs);
+    if ($placements && intake_billing_ready($db)) {
+        $intakes = intake_billing_year_settings($db,$year);
+        $placements = array_values(array_filter($placements,static fn($p)=>
+            ($intakes[(int)$p['student_id']]['admission_kind']??null)!=='transfer'));
+    }
     if(!$placements)return $GLOBALS['du_psb_states'][$key]=[];
     // Only these first-grade students can affect this decision. Historical DU
     // evidence for other grades must not force a scan of the whole archive.
