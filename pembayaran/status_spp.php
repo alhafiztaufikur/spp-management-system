@@ -34,7 +34,7 @@ try {
         throw new InvalidArgumentException('Data siswa dan periode SPP belum lengkap.');
     }
 
-    $koneksi->begin_transaction();
+    $koneksi->begin_transaction(MYSQLI_TRANS_START_READ_ONLY | MYSQLI_TRANS_START_WITH_CONSISTENT_SNAPSHOT);
     $transactionStarted = true;
     $allowInactive = false;
     if ($editId > 0) {
@@ -85,8 +85,12 @@ try {
         require_once '../includes/payment_student_details.php';
     }
     $otherBills = $summary && $details && $editId === 0 ? other_fee_open_bills($koneksi,$noInduk) : null;
-    if ($summary) $status['obligations'] = payment_obligations($koneksi,$noInduk,$otherBills);
-    if ($details) $status['payment_details'] = payment_student_details($koneksi,$noInduk,$editId,$otherBills);
+    $paymentDetails = $details ? payment_student_details($koneksi,$noInduk,$editId,$otherBills) : null;
+    if ($summary) {
+        $duBills = $editId === 0 ? ($paymentDetails['duBills'] ?? null) : null;
+        $status['obligations'] = payment_obligations($koneksi,$noInduk,$otherBills,$duBills);
+    }
+    if ($paymentDetails !== null) $status['payment_details'] = $paymentDetails;
     $status['edit_dependency'] = $published ? null : ($editId > 0 ? spp_edit_dependency($koneksi, $editId, false) : null);
     $koneksi->commit();
     $transactionStarted = false;

@@ -72,16 +72,15 @@ function one_time_fee_status(mysqli $db, string $noInduk, int $excludePaymentId 
     return $result;
 }
 
-function one_time_fee_payload_for_options(mysqli $db, int $excludePaymentId = 0): array {
-    $stmt = $db->prepare("SELECT s.NO_INDUK,s.PSB,s.potongan_psb_nominal,
+function one_time_fee_payload_for_options(mysqli $db, int $excludePaymentId = 0, ?array $numbers = null): array {
+    if ($numbers === []) return [];
+    $filter = $numbers === null ? '' : ' WHERE s.NO_INDUK IN ('.implode(',', array_fill(0, count($numbers), '?')).')';
+    $rows = hp_rows($db,"SELECT s.NO_INDUK,s.PSB,s.potongan_psb_nominal,
         COALESCE(SUM(CASE WHEN b.id<>? THEN b.U_PSB ELSE 0 END),0) paid_psb
-        FROM siswa s LEFT JOIN bayar b ON b.NO_INDUK=s.NO_INDUK AND b.unit_id=s.unit_id
-        GROUP BY s.NO_INDUK,s.PSB,s.potongan_psb_nominal");
-    $stmt->bind_param('i', $excludePaymentId);
-    $stmt->execute();
-    $rows = $stmt->get_result();
+        FROM siswa s LEFT JOIN bayar b ON b.NO_INDUK=s.NO_INDUK AND b.unit_id=s.unit_id $filter
+        GROUP BY s.NO_INDUK,s.PSB,s.potongan_psb_nominal", [$excludePaymentId, ...($numbers ?? [])]);
     $payload = [];
-    while ($row = $rows->fetch_assoc()) {
+    foreach ($rows as $row) {
         $totals = one_time_fee_totals_from_student($row);
         $opening=lb_psb_source($db,$row['NO_INDUK']);$position=lb_psb_position($db,$row['NO_INDUK'],$row,(float)$row['paid_psb']);$totals['psb']=$position['total'];$row['paid_psb']=$position['paid'];
         foreach (one_time_fee_components() as $key => $cfg) {
@@ -92,7 +91,6 @@ function one_time_fee_payload_for_options(mysqli $db, int $excludePaymentId = 0)
             ];
         }
     }
-    $stmt->close();
     return $payload;
 }
 

@@ -33,21 +33,28 @@ function payment_alumni_read_balances(mysqli $db, array $numbers): array {
             if ((float)$row['nominal_tagihan']-$paid>.001) $eligible[$nis] = true;
         }
     }
-    foreach (du_selectable_bills_payload($db) as $nis => $bills) {
+    $remainingNumbers = static fn(array $eligible): array => array_values(array_filter(
+        $numbers, static fn($nis) => !isset($eligible[$nis])
+    ));
+    foreach (du_selectable_bills_payload($db, noInduk: $remainingNumbers($eligible)) as $nis => $bills) {
         foreach ($bills as $bill) {
             if ($bill['is_future'] || $bill['sisa'] <= .001) continue;
             $eligible[$nis] = true;
             break;
         }
     }
-    foreach (one_time_fee_payload_for_options($db) as $nis => $fees) {
-        if (!in_array((string)$nis,$numbers,true)) continue;
+    foreach (one_time_fee_payload_for_options($db, numbers: $remainingNumbers($eligible)) as $nis => $fees) {
         $psb = $fees['psb'];
         if ($psb['known'] && $psb['total'] - $psb['paid'] > .001) $eligible[$nis] = true;
     }
-    $paid = ofb_paid_totals($db);
-    foreach (hp_rows($db, "SELECT id,no_induk,nominal_tagihan FROM tagihan_biaya_lain
-        WHERE status='open' AND origin<>'purchase'") as $bill) {
+    $remaining = $remainingNumbers($eligible);
+    if (!$remaining) return $eligible;
+    $placeholders = implode(',', array_fill(0, count($remaining), '?'));
+    $bills = hp_rows($db, "SELECT id,no_induk,nominal_tagihan FROM tagihan_biaya_lain
+        WHERE status='open' AND origin<>'purchase' AND no_induk IN ($placeholders)", $remaining);
+    if (!$bills) return $eligible;
+    $paid = ofb_paid_totals($db, billIds: array_column($bills, 'id'));
+    foreach ($bills as $bill) {
         if (ofb_cents($bill['nominal_tagihan']) > ($paid[$bill['id']] ?? 0)) $eligible[$bill['no_induk']] = true;
     }
     return $eligible;

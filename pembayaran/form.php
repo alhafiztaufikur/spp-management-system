@@ -238,7 +238,7 @@ unset($_SESSION['payment_draft']);
               <label class="field-label" for="siswa-search">Cari Siswa (Nama / NIS / NIS Diknas)</label>
               <div class="search-box">
                 <svg class="payment-control-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m17 17 4 4"/></svg>
-                <input type="text" id="siswa-search" list="siswa-list" placeholder="Ketik nama, NIS, atau NIS Diknas..." oninput="pilihSiswaDatalist(this)" autocomplete="off" />
+                <input type="text" id="siswa-search" list="siswa-list" data-payment-student-search="1" placeholder="Ketik nama, NIS, atau NIS Diknas..." oninput="pilihSiswaDatalist(this)" autocomplete="off" />
               </div>
               <datalist id="siswa-list">
                 <?php foreach ($siswa_list as $s):

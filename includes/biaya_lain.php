@@ -209,9 +209,10 @@ function other_fee_open_bills(mysqli $db, string $noInduk, int $excludePaymentId
         FROM tagihan_biaya_lain t JOIN master_biaya_lain m ON m.id=t.master_biaya_lain_id AND m.unit_id=t.unit_id
         WHERE t.no_induk=? AND (($isSelectable)$edited) ORDER BY t.nama_snapshot,t.id",
         $includeEdited ? [$noInduk,$excludePaymentId] : [$noInduk]);
+    $paidByBill = ofb_paid_totals($db, $excludePaymentId, array_column($rows, 'id'));
     foreach ($rows as &$row) {
         $row['nominal'] = (float)$row['nominal'];
-        $row['terbayar'] = ofb_paid($db,(int)$row['id'],$excludePaymentId);
+        $row['terbayar'] = ($paidByBill[(int)$row['id']] ?? 0) / 100.0;
         $row['sisa'] = max(0.0, $row['nominal'] - $row['terbayar']);
         $row['historical'] = !(bool)$row['selectable'];
     }

@@ -193,12 +193,36 @@ function pilihSiswa(sel) {
 /* ── Pilih Siswa Datalist (Search & Auto-fill) ── */
 let currentPaymentStudentOption = null;
 let paymentObligationsPrompt = null;
+const paymentStudentSearchIndexes = new WeakMap();
+
+function paymentStudentSearchIndex(list) {
+  let index = paymentStudentSearchIndexes.get(list);
+  if (index) return index;
+  const fields = ['nis', 'value', 'diknas', 'nama'];
+  const exact = fields.map(() => new Map());
+  const entries = Array.from(list.options, option => {
+    fields.forEach((field, i) => {
+      const value = field === 'value' ? option.value : option.dataset[field];
+      if (value) exact[i].set(value, exact[i].has(value) ? null : option);
+    });
+    return {option, text: studentSearchText(option)};
+  });
+  index = {exact, entries};
+  paymentStudentSearchIndexes.set(list, index);
+  return index;
+}
 
 function paymentStudentOption(input, explicitOption = null) {
   const list = document.getElementById('siswa-list');
   if (explicitOption && list?.contains(explicitOption)) return explicitOption;
   const value = input.value.trim();
   if (!list || !value) return null;
+  if (input.dataset.paymentStudentSearch === '1') {
+    for (const field of paymentStudentSearchIndex(list).exact) {
+      if (field.has(value)) return field.get(value);
+    }
+    return null;
+  }
   const options = Array.from(list.options);
   for (const key of ['nis','value','nama']) {
     const matches = options.filter(opt => (key === 'value' ? opt.value : opt.dataset[key]) === value);
@@ -231,6 +255,11 @@ function pilihSiswaDatalist(input, explicitOption = null) {
 
   const nis = opt.dataset.nis || '';
   const changedStudent = previousNis !== nis;
+  if (input.dataset.paymentStudentSearch === '1' && !changedStudent && currentPaymentStudentOption === opt) {
+    const context = currentSppStatusContext();
+    if (context && sppStatusState.contextKey === context.key &&
+        (sppStatusState.pending || sppStatusState.payload?.ok)) return;
+  }
   if (changedStudent) {
     refreshPaymentHistory('');
     delete opt.dataset.paymentDetailsReady;
@@ -449,14 +478,23 @@ function renderStudentSearchPanel(input, forceAll) {
     closeStudentSearchPanel(input);
     return;
   }
-  const allOptions = Array.from(list.options);
-  const classFilter = studentSearchClassFilter(input);
-  const scopedOptions = remote ? allOptions : studentSearchOptionsForClass(input, allOptions);
   const showAll = !remote && (!!forceAll || !query || input.dataset.studentSelected === '1');
+  const usePaymentIndex = input.dataset.paymentStudentSearch === '1' && !showAll;
+  const allOptions = usePaymentIndex ? [] : Array.from(list.options);
+  const scopedOptions = remote || usePaymentIndex ? allOptions : studentSearchOptionsForClass(input, allOptions);
 
-  const matches = (remote || showAll ? scopedOptions
-    : scopedOptions.filter(opt => studentSearchText(opt).includes(query))
-  ).slice(0, remote ? 20 : showAll ? 12 : 8);
+  let matches;
+  if (usePaymentIndex) {
+    matches = [];
+    for (const {option, text} of paymentStudentSearchIndex(list).entries) {
+      if (text.includes(query)) matches.push(option);
+      if (matches.length === 8) break;
+    }
+  } else {
+    matches = (remote || showAll ? scopedOptions
+      : scopedOptions.filter(opt => studentSearchText(opt).includes(query))
+    ).slice(0, remote ? 20 : showAll ? 12 : 8);
+  }
 
   input.setAttribute('aria-expanded', 'true');
   panel.hidden = false;
@@ -472,6 +510,7 @@ function renderStudentSearchPanel(input, forceAll) {
   }
 
   if (showAll) {
+    const classFilter = studentSearchClassFilter(input);
     const hint = document.createElement('div');
     hint.className = 'student-search-hint';
     if (classFilter.value) {

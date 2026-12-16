@@ -115,7 +115,15 @@ function lb_cache(mysqli $db, bool $refresh=false,?array $onlyStudents=null,bool
         }
     }
     $bySource=[];foreach($out['students'] as $k=>$r)$bySource[$r['source_id'].'|'.$r['source_identity']]=$k;
-    $sourceMatches=[];foreach($out['students'] as $s)$sourceMatches[]="(source_id=".(int)$s['source_id']." AND TRIM(source_nis)='".$db->real_escape_string(trim((string)$s['source_identity']))."')";
+    $useIdentityIndex = $readProjection && $nis !== null && !$profile
+        && $db->query("SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE()
+            AND TABLE_NAME='legacy_finance_rows' AND COLUMN_NAME='source_identity'")->num_rows === 1;
+    $sourceMatches=[];
+    foreach($out['students'] as $s){
+        $identity = $db->real_escape_string(trim((string)$s['source_identity']));
+        $indexedMatch = $useIdentityIndex ? " AND source_identity=UPPER('$identity')" : '';
+        $sourceMatches[]="(unit_id=".(int)$s['unit_id']." AND source_id=".(int)$s['source_id']."$indexedMatch AND TRIM(source_nis)='$identity')";
+    }
     foreach(hp_rows($db,"SELECT source_id,source_nis,row_key,raw_data FROM legacy_finance_rows WHERE source_table='siswa'".($nis!==null&&!$profile?' AND ('.implode(' OR ',$sourceMatches).')':($bounded?" AND source_id IN ($sources)":''))) as $r){$k=$bySource[$r['source_id'].'|'.trim((string)$r['source_nis'])]??null;if(!$k)continue;$raw=json_decode($r['raw_data'],true);if($out['students'][$k]['raw']!==null&&$out['students'][$k]['raw']!==$raw){$out['students'][$k]['ambiguous']=true;continue;}$out['students'][$k]['raw']=$raw;$out['students'][$k]['source_row_key']=$r['row_key'];}
     if(!$psbOnly)foreach(hp_rows($db,"SELECT source_id,row_key,raw_data FROM legacy_finance_rows WHERE source_table IN ('Daftar_ulang','du')".($bounded?" AND source_id IN ($sources)":'')) as $r){$raw=json_decode($r['raw_data'],true);$year=trim((string)($raw['th_ajaran']??''));$grade=trim((string)($raw['kelas']??''));$raw['_source_row_key']=$r['row_key'];$out['tariffs'][$r['source_id']][$year][$grade][]=$raw;}
     if(!$profile&&!$psbOnly)foreach(hp_rows($db,'SELECT unit_id,NO_INDUK,SUM(U_PSB) psb FROM bayar'.($nis===null?'':" WHERE NO_INDUK=$number").' GROUP BY unit_id,NO_INDUK') as $r)$out['native_psb'][$r['unit_id'].'|'.$r['NO_INDUK']]=lb_amount($r['psb'])??0;
@@ -175,17 +183,19 @@ function lb_cache(mysqli $db, bool $refresh=false,?array $onlyStudents=null,bool
 function lb_psb_item(array $item): bool {return strtoupper((string)($item['column']??''))==='U_PANGKAL'||($item['category']??'')==='psb';}
 function lb_student(mysqli $db,string $nis,?int $unit=null): ?array {return lb_cache($db)['students'][($unit??(int)($GLOBALS['app_unit_id']??unit_active_id())).'|'.$nis]??null;}
 function lb_amount($value): ?int {try{return $value===null||$value===''?null:lf_cents($value);}catch(Throwable $e){return null;}}
-function lb_du_opening_credits(mysqli $db): array {
+function lb_du_opening_credits(mysqli $db, ?int $ownerId = null): array {
     static $cache = [];
     $scope = (int)($GLOBALS['app_unit_id'] ?? unit_active_id());
-    $key = $db->thread_id.':'.$scope.':'.($GLOBALS['lb_cache_generation'][$db->thread_id] ?? 0);
+    $key = $db->thread_id.':'.$scope.':'.($GLOBALS['lb_cache_generation'][$db->thread_id] ?? 0).':'.$ownerId;
     if (isset($cache[$key])) return $cache[$key];
     $credits = [];
     if (lop_ready($db)) {
+        $filter = $ownerId === null ? '' : ' AND owner_id=?';
         foreach (hp_rows($db, "SELECT owner_id,period,
             CAST(JSON_UNQUOTE(JSON_EXTRACT(evidence,'$.opening_credit_cents')) AS UNSIGNED) AS credit
             FROM legacy_op_obligations WHERE category='daftar_ulang'
-            AND JSON_UNQUOTE(JSON_EXTRACT(evidence,'$.basis'))='alumni_historical_du'") as $row) {
+            AND JSON_UNQUOTE(JSON_EXTRACT(evidence,'$.basis'))='alumni_historical_du'$filter",
+            $ownerId === null ? [] : [$ownerId]) as $row) {
             $credits[(int)$row['owner_id']][$row['period']] = (int)$row['credit'];
         }
     }
@@ -197,7 +207,8 @@ function lb_du_credit(mysqli $db,string $nis,string $year,?int $unit=null): floa
     if (!$student) return 0.0;
     $owner = $student['id'];
     $receiptCredit = lb_cache($db)['paid'][$owner]['du'][$year] ?? 0;
-    return max($receiptCredit, lb_du_opening_credits($db)[$owner][$year] ?? 0) / 100;
+    $ownerScope = isset($GLOBALS['lb_read_student'][$db->thread_id]) ? (int)$owner : null;
+    return max($receiptCredit, lb_du_opening_credits($db,$ownerScope)[$owner][$year] ?? 0) / 100;
 }
 function lb_psb_source(mysqli $db,string $nis): ?array {
     $s=lb_student($db,$nis);if(!$s)return null;$raw=$s['raw']??[];$data=lb_cache($db);

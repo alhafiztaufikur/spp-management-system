@@ -147,26 +147,31 @@ function du_assert_payment_amount(array $bill, float $amount): void {
 }
 
 /** @return array<string,array<int,array<string,mixed>>> */
-function du_selectable_bills_payload(mysqli $db, int $excludePaymentId = 0, int $alwaysIncludeBillId = 0, ?string $noInduk = null): array {
+function du_selectable_bills_payload(
+    mysqli $db,
+    int $excludePaymentId = 0,
+    int $alwaysIncludeBillId = 0,
+    string|array|null $noInduk = null
+): array {
     $current = du_current_academic_year();
-    $filter=$noInduk===null?'':" AND tdu.no_induk='".$db->real_escape_string($noInduk)."'";
-    $stmt = $db->prepare("SELECT tdu.id,tdu.no_induk,tdu.kelas_snapshot,tdu.tahun_ajaran_snapshot,
+    $numbers = $noInduk === null ? null : (array)$noInduk;
+    if ($numbers === []) return [];
+    $filter = $numbers === null ? '' : ' AND tdu.no_induk IN ('.implode(',', array_fill(0, count($numbers), '?')).')';
+    $rows = hp_rows($db,"SELECT tdu.id,tdu.no_induk,tdu.kelas_snapshot,tdu.tahun_ajaran_snapshot,
             tdu.nominal_tagihan,tdu.status,ta.status AS tahun_status,
             COALESCE(SUM(CASE WHEN bd.bayar_id IS NULL OR bd.bayar_id<>? THEN bd.jumlah ELSE 0 END),0) AS terbayar
         FROM tagihan_daftar_ulang tdu
-        JOIN tahun_ajaran ta ON ta.id=tdu.tahun_ajaran_id
-        LEFT JOIN bayar_du bd ON bd.tagihan_daftar_ulang_id=tdu.id
+        JOIN tahun_ajaran ta ON ta.id=tdu.tahun_ajaran_id AND ta.unit_id=tdu.unit_id
+        LEFT JOIN bayar_du bd ON bd.tagihan_daftar_ulang_id=tdu.id AND bd.unit_id=tdu.unit_id
         WHERE tdu.status='open' AND tdu.tahun_ajaran_snapshot<=? AND (tdu.tahun_ajaran_snapshot<=? OR ta.status IN ('published','closed')) $filter
         GROUP BY tdu.id,tdu.no_induk,tdu.kelas_snapshot,tdu.tahun_ajaran_snapshot,
                  tdu.nominal_tagihan,tdu.status,ta.status
-        ORDER BY tdu.tahun_ajaran_snapshot,tdu.id");
-    $last=du_next_year();$stmt->bind_param('iss', $excludePaymentId, $last, $current);
-    $stmt->execute();
-    $result = $stmt->get_result();
+        ORDER BY tdu.tahun_ajaran_snapshot,tdu.id", [$excludePaymentId, du_next_year(), $current, ...($numbers ?? [])]);
     $payload = [];
-    while ($bill = $result->fetch_assoc()) {
+    foreach ($rows as $bill) {
         $total = (float)$bill['nominal_tagihan'];
-        $paid = (float)$bill['terbayar']+lb_du_bill_credit($db,(string)$bill['no_induk'],(string)$bill['tahun_ajaran_snapshot']);
+        // The issued bill already anchors Legacy credit to this student and year.
+        $paid = (float)$bill['terbayar'] + lb_du_credit($db, (string)$bill['no_induk'], (string)$bill['tahun_ajaran_snapshot']);
         $remaining = max(0, $total - $paid);
         $isCurrent = (string)$bill['tahun_ajaran_snapshot'] === $current;
         $isFuture=(string)$bill['tahun_ajaran_snapshot']>$current;
@@ -184,7 +189,6 @@ function du_selectable_bills_payload(mysqli $db, int $excludePaymentId = 0, int 
             'is_arrear' => (string)$bill['tahun_ajaran_snapshot']<$current && $remaining > .001,
         ];
     }
-    $stmt->close();
     return $payload;
 }
 
