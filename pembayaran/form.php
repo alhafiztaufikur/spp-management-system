@@ -13,36 +13,11 @@ require_once '../includes/tagihan_sekali.php';
 require_once '../includes/spp_billing.php';
 require_once '../includes/komite_billing.php';
 require_once '../includes/payment_period_schema.php';
-require_once '../includes/payment_alumni.php';
+require_once '../includes/payment_recipient.php';
 requireRole(['admin', 'kasir']);
 if (empty($_SESSION['csrf_payment'])) $_SESSION['csrf_payment'] = bin2hex(random_bytes(32));
 $paymentRequestKey = bin2hex(random_bytes(16));
 $activeAcademicYear = du_current_academic_year();
-$transferEligibility = class_transfer_intake_ready($koneksi)
-    ? " OR (mk.jenis='custom' AND mk.is_transfer_intake=1)" : '';
-
-$siswa_sql = "
-    SELECT
-        s.id, s.NO_INDUK, s.NO_induk_diknas, s.NAMA, s.KELAS, s.SPP_PERBULAN, s.POMG, s.is_active,
-        mk.tingkat, mk.kode_rombel, mk.is_placeholder, mk.legacy_kind,
-        mk.jenis AS rombel_jenis, mk.nama_custom,
-        (SELECT ta_l.label FROM siswa_tahun_ajaran sta_l
-         JOIN tahun_ajaran ta_l ON ta_l.id=sta_l.tahun_ajaran_id
-         WHERE sta_l.no_induk=s.NO_INDUK AND sta_l.unit_id=s.unit_id AND sta_l.status='lulus'
-         ORDER BY ta_l.label DESC LIMIT 1) AS graduation_year
-    FROM siswa s
-    LEFT JOIN master_kelas mk ON mk.id=s.master_kelas_id AND mk.unit_id=s.unit_id
-    WHERE s.legacy_pending=0 AND s.KELAS<>'OUT' AND COALESCE(mk.jenis,'')<>'out'
-      AND ((s.KELAS<>'CUSTOM' AND COALESCE(mk.jenis,'')<>'custom')$transferEligibility)
-      AND (s.is_active=1 OR mk.legacy_kind='alumni' OR EXISTS(
-        SELECT 1 FROM siswa_tahun_ajaran sta_l WHERE sta_l.no_induk=s.NO_INDUK
-        AND sta_l.unit_id=s.unit_id AND sta_l.status='lulus'
-    )) ORDER BY s.NAMA ASC
-";
-$siswa_list = $koneksi->query(hp_sql($koneksi, $siswa_sql))->fetch_all(MYSQLI_ASSOC);
-$alumniNumbers = array_column(array_filter($siswa_list,static fn($s) => !(int)$s['is_active']),'NO_INDUK');
-$alumniWithBalance = $alumniNumbers ? payment_alumni_has_balance($koneksi,$alumniNumbers) : [];
-$siswa_list = array_filter($siswa_list,static fn($s) => (int)$s['is_active'] || isset($alumniWithBalance[$s['NO_INDUK']]));
 function month_code($value) {
     $map = [
         'Januari' => '01', 'Februari' => '02', 'Maret' => '03', 'April' => '04',
@@ -84,6 +59,19 @@ if ($inputPaymentSaved) {
     }
 }
 $paymentDraft = $inputPaymentSaved ? null : ($_SESSION['payment_drafts_by_unit'][unit_active_id()] ?? $_SESSION['payment_draft'] ?? null);
+$draftOwner = (int)($paymentDraft['legacy_owner_id'] ?? 0);
+$draftStudent = empty($paymentDraft['no_induk']) ? null
+    : hp_one($koneksi,'SELECT id FROM siswa WHERE NO_INDUK=?',[$paymentDraft['no_induk']]);
+$draftRecipients = ($draftOwner || $draftStudent)
+    ? payment_recipient_search($koneksi,'',0,(int)($draftStudent['id'] ?? 0),$draftOwner) : [];
+$noJsQuery = is_string($_GET['nojs_q'] ?? null) ? mb_substr(trim($_GET['nojs_q']),0,100) : '';
+$noJsId = filter_var($_GET['nojs_student'] ?? 0,FILTER_VALIDATE_INT) ?: 0;
+$siswa_list = [];
+if ($noJsQuery !== '' || $noJsId || $draftStudent) {
+    foreach (payment_recipient_search($koneksi,$noJsQuery,0,$noJsId ?: (int)($draftStudent['id'] ?? 0)) as $recipient) {
+        if ($recipient['id']) $siswa_list[] = ['id'=>$recipient['id'],'NO_INDUK'=>$recipient['identity'],'NAMA'=>$recipient['name']];
+    }
+}
 $periodEnabled = payment_period_schema_ready($koneksi) && spp_billing_schema_ready($koneksi);
 $periodMode = $paymentDraft['payment_plan'] ?? 'monthly';
 $periodChoice = $paymentDraft['period_choice'] ?? '';
@@ -235,37 +223,43 @@ unset($_SESSION['payment_draft']);
           <div class="section-divider"><span>Data Siswa</span></div>
           <div class="fields-grid">
             <div class="field-row full-span">
-              <label class="field-label" for="siswa-search">Cari Siswa (Nama / NIS / NIS Diknas)</label>
+              <label class="field-label" for="siswa-search">Cari siswa atau pemilik rekening</label>
               <div class="search-box">
                 <svg class="payment-control-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m17 17 4 4"/></svg>
-                <input type="text" id="siswa-search" list="siswa-list" data-payment-student-search="1" placeholder="Ketik nama, NIS, atau NIS Diknas..." oninput="pilihSiswaDatalist(this)" autocomplete="off" />
+                <input type="text" id="siswa-search" list="siswa-list" data-payment-student-search="1" data-student-remote
+                    data-payment-recipient-url="cari_penerima.php" placeholder="Nama, NIS, NIS Diknas, kode rekening, atau rombel"
+                    oninput="pilihSiswaDatalist(this)" autocomplete="off" />
               </div>
               <datalist id="siswa-list">
-                <?php foreach ($siswa_list as $s):
-                    $s['is_placeholder'] ??= 1;
-                    $classLabel = $s['graduation_year'] ? 'LULUS · TA '.$s['graduation_year'] : class_label($s);
-                ?>
-                <option value="<?= htmlspecialchars($s['NAMA'].' · NIS '.$s['NO_INDUK']) ?>"
-                  data-nis="<?= htmlspecialchars($s['NO_INDUK']) ?>" data-student-id="<?= (int)$s['id'] ?>"
-                  data-diknas="<?= htmlspecialchars((string)($s['NO_induk_diknas'] ?? '')) ?>"
-                  data-nama="<?= htmlspecialchars($s['NAMA']) ?>"
-                  data-kelas="<?= htmlspecialchars($classLabel) ?>"
-                  data-is-graduate="<?= $s['graduation_year'] || $s['legacy_kind']==='alumni' ? '1' : '0' ?>"
-                  data-graduation-year="<?= htmlspecialchars((string)$s['graduation_year']) ?>"
-                  data-payment-details-lazy="1"
-                  data-total-spp="<?= money_attr($s['SPP_PERBULAN']) ?>"
-                  data-total-komite="<?= money_attr($s['POMG']) ?>">
-                  <?= htmlspecialchars($s['NAMA']) ?> (<?= htmlspecialchars($classLabel) ?>)
-                </option>
+                <?php foreach ($draftRecipients as $recipient): $isAccount = (int)$recipient['owner_id'] > 0; ?>
+                <option value="<?= htmlspecialchars($recipient['name'].' · '.$recipient['identity']) ?>"
+                  data-nis="<?= $isAccount?'':htmlspecialchars($recipient['identity']) ?>"
+                  data-owner-id="<?= (int)$recipient['owner_id'] ?>" data-account-code="<?= $isAccount?htmlspecialchars($recipient['identity']):'' ?>"
+                  data-student-id="<?= (int)$recipient['id'] ?>" data-diknas="<?= htmlspecialchars((string)$recipient['diknas']) ?>"
+                  data-nama="<?= htmlspecialchars($recipient['name']) ?>" data-kelas="<?= htmlspecialchars($recipient['master_kelas_id'] ? class_label($recipient) : 'Belum ada rombel') ?>"
+                  data-is-graduate="<?= !empty($recipient['graduation_year']) || class_is_alumni($recipient) ? '1' : '0' ?>"
+                  data-graduation-year="<?= htmlspecialchars((string)$recipient['graduation_year']) ?>"
+                  data-payment-details-lazy="1" data-total-spp="<?= money_attr($recipient['spp']) ?>" data-total-komite="<?= money_attr($recipient['komite']) ?>"></option>
                 <?php endforeach; ?>
               </datalist>
             </div>
-            <div class="field-row">
-              <label class="field-label" for="disp-nis">No. Induk</label>
-              <input class="field-input" type="text" id="disp-nis" name="no_induk" placeholder="Otomatis terisi" readonly required />
+            <div class="field-row full-span">
+              <label class="field-label" for="payment-class-filter">Kelas/Rombel</label>
+              <select id="payment-class-filter" class="field-input field-select">
+                <option value="">Semua rombel</option>
+                <?php foreach (class_all($koneksi,false) as $class): ?>
+                <option value="<?= (int)$class['id'] ?>"><?= htmlspecialchars($class['label']) ?></option>
+                <?php endforeach; ?>
+              </select>
             </div>
             <div class="field-row">
-              <label class="field-label" for="disp-nama">Nama Siswa</label>
+              <label class="field-label" id="payment-identity-label" for="disp-nis">No. Induk</label>
+              <input class="field-input" type="text" id="disp-nis" name="no_induk" placeholder="Otomatis terisi" readonly />
+              <input class="field-input" type="text" id="payment-account-code" readonly hidden />
+              <input type="hidden" id="payment-legacy-owner" name="legacy_owner_id" value="0" />
+            </div>
+            <div class="field-row">
+              <label class="field-label" for="disp-nama">Nama</label>
               <input class="field-input" type="text" id="disp-nama" placeholder="Otomatis terisi" readonly />
             </div>
             <div class="field-row">
@@ -276,11 +270,11 @@ unset($_SESSION['payment_draft']);
 
           <!-- Rincian Pembayaran -->
           <?php if ($periodEnabled) require __DIR__.'/../includes/payment_period_preview.php'; ?>
-          <div class="section-divider"><span>Rincian Pembayaran</span></div>
+          <div class="section-divider" data-student-payment-only><span>Rincian Pembayaran</span></div>
           <div class="alert alert-warning payment-overpaid-alert" id="payment-overpaid-alert" hidden></div>
           <div class="alert alert-warning payment-input-overlimit-alert" id="payment-input-overlimit-alert" hidden></div>
           <div class="table-container">
-            <table class="payment-table form-payment-table">
+            <table class="payment-table form-payment-table" data-student-payment-only>
               <thead>
                 <tr>
                   <th>Komponen Bayar</th>
@@ -365,8 +359,10 @@ unset($_SESSION['payment_draft']);
           <input type="hidden" id="potongan-spp" name="potongan_spp" value="0" />
 
           <input type="hidden" id="catatan" name="catatan" value="">
-          <div class="section-divider"><span>History Transaksi Siswa</span></div>
-          <?php require __DIR__.'/../includes/student_payment_history_ui.php'; ?>
+          <div data-student-payment-only>
+            <div class="section-divider"><span>History Transaksi Siswa</span></div>
+            <?php require __DIR__.'/../includes/student_payment_history_ui.php'; ?>
+          </div>
 
           <!-- Action Buttons -->
           <div class="action-bar">
@@ -412,6 +408,7 @@ unset($_SESSION['payment_draft']);
   <script src="../assets/js/other_fee_picker.js?v=<?= filemtime(__DIR__ . "/../assets/js/other_fee_picker.js") ?>"></script>
   <script src="../assets/js/student_payment_history.js?v=<?= filemtime(__DIR__ . '/../assets/js/student_payment_history.js') ?>"></script>
   <script src="../assets/js/app.js?v=<?= filemtime(__DIR__ . '/../assets/js/app.js') ?>"></script>
+  <script src="../assets/js/payment_recipient.js?v=<?= filemtime(__DIR__.'/../assets/js/payment_recipient.js') ?>"></script>
   <?php if ($periodEnabled): ?><script src="../assets/js/payment_period.js?v=<?= filemtime(__DIR__.'/../assets/js/payment_period.js') ?>"></script><?php endif; ?>
   <?php if ($inputPaymentSaved): ?><script src="../assets/js/payment_saved_feedback.js?v=<?= filemtime(__DIR__.'/../assets/js/payment_saved_feedback.js') ?>"></script><?php endif; ?>
 </body>

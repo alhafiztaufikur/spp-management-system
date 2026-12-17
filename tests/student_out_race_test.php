@@ -13,7 +13,7 @@ if(isset($argv[1])){
         }else sout_write($db,"UPDATE bayar SET KETERANGAN='accepted before OUT' WHERE id=?",[$payment]);
         if(str_ends_with($mode,'hold')){echo "locked\n";fflush(STDOUT);usleep(500000);}
         $db->commit();echo str_starts_with($mode,'out')?'out_committed':'payment_committed';
-    }catch(Throwable $e){$db->rollback();if(!str_contains($e->getMessage(),'OUT'))throw $e;echo 'payment_rejected_out';}exit;
+    }catch(Throwable $e){$db->rollback();throw $e;}exit;
 }
 function sout_race_pair(string $first,string $second,string $nis,int $payment): array {
     $jobs=[];foreach([$first,$second] as $index=>$mode){
@@ -28,8 +28,8 @@ foreach([['payment_hold','out'],['out_hold','payment']] as $index=>[$first,$seco
     sout_write($db,"INSERT INTO siswa(NO_INDUK,NAMA,KELAS,master_kelas_id,is_active) VALUES(?,'QA OUT race','2',?,1)",[$nis,$class['id']]);
     sout_write($db,"INSERT INTO bayar(NO_INDUK,KELAS,U_SPP,total_jumlah,BULAN,TAHUN,TGL_BYR,user_id,payment_link_version) VALUES(?,'2',100,100,'11','2026','2026-11-01 10:00:00',1,1)",[$nis]);$id=(int)$db->insert_id;
     $before=sout_rows($db,'SELECT * FROM bayar WHERE id=?',[$id])[0];$result=sout_race_pair($first,$second,$nis,$id);
-    $expected=$index===0?['payment_committed','out_committed']:['out_committed','payment_rejected_out'];if($result!==$expected)throw new RuntimeException('Writer order changed: '.json_encode($result));
-    $after=sout_rows($db,'SELECT * FROM bayar WHERE id=?',[$id])[0];if($index===0){$before['KETERANGAN']='accepted before OUT';$before['updated_at']=$after['updated_at'];}if($before!==$after)throw new RuntimeException('Financial columns changed outside accepted correction.');
+    $expected=$index===0?['payment_committed','out_committed']:['out_committed','payment_committed'];if($result!==$expected)throw new RuntimeException('A school payment correction or OUT transition failed: '.json_encode($result));
+    $after=sout_rows($db,'SELECT * FROM bayar WHERE id=?',[$id])[0];$before['KETERANGAN']='accepted before OUT';$before['updated_at']=$after['updated_at'];if($before!==$after)throw new RuntimeException('Financial columns changed outside accepted correction.');
     $cases[]=$result;
 }
 echo json_encode(['passed'=>true,'checks'=>4,'orders'=>$cases],JSON_PRETTY_PRINT),PHP_EOL;

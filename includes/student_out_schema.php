@@ -10,6 +10,20 @@ function sout_cash_sources(): array {
     $sources['legacy_full_payments']=['identity','student_id'];
     return $sources;
 }
+function sout_school_payment_tables(): array {
+    return ['bayar','bayar_du','bayar_tahunan_siswa','bayar_spp_periode','spp_alokasi_batch',
+        'bayar_komite','bayar_biaya_lain','spp_alokasi'];
+}
+
+function sout_school_payment_triggers(mysqli $db): void {
+    // The billing triggers still enforce free periods. Cash on an existing bill may
+    // be collected or corrected even while its owner is OUT.
+    foreach (sout_school_payment_tables() as $table) {
+        foreach (['i','u','d'] as $operation) {
+            $db->query("DROP TRIGGER IF EXISTS out_cash_{$table}_$operation");
+        }
+    }
+}
 function sout_schema_plan(mysqli $db): array {
     $steps=[];$catalog=schema_catalog($db);
     if(!isset($catalog['tables']['student_out_periods_data']))$steps[]='periods';
@@ -28,7 +42,7 @@ function sout_schema_plan(mysqli $db): array {
         if(!isset($catalog['columns'][$t]['out_period_id']))$steps[]='view_'.$t;
     }
     $triggers=['out_periods_i','out_periods_u','out_periods_d'];
-    foreach(sout_cash_sources() as $t=>$source)foreach(['i','u','d'] as $e)$triggers[]='out_cash_'.$t.'_'.$e;
+    foreach(array_diff_key(sout_cash_sources(),array_fill_keys(sout_school_payment_tables(),true)) as $t=>$source)foreach(['i','u','d'] as $e)$triggers[]='out_cash_'.$t.'_'.$e;
     foreach(['tagihan_spp','tagihan_komite','tagihan_daftar_ulang'] as $t)foreach(['i','u'] as $e)$triggers[]='out_bill_'.$t.'_'.$e;
     foreach($triggers as $name){$body=$catalog['triggers'][$name]??'';$version=str_starts_with($name,'out_bill_tagihan_daftar_ulang_')?'out_v3':(str_starts_with($name,'out_cash_')||str_starts_with($name,'out_bill_')?'out_v2':'out_v1');if(!str_contains($body,$version))$steps[]=$name;}
     return $steps;
@@ -73,7 +87,8 @@ function sout_schema_apply(mysqli $db): int {
         IF v_student IS NOT NULL THEN SELECT NO_INDUK INTO v_nis FROM siswa_data WHERE id=v_student AND unit_id=p_unit;CALL out_assert_student(p_unit,v_nis);
         ELSEIF v_kind='out' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Rekening OUT tidak dapat melakukan transaksi (out_v1)'; END IF;
     END");
-    foreach(sout_cash_sources() as $t=>[$kind,$column])foreach(['i'=>'INSERT','u'=>'UPDATE','d'=>'DELETE'] as $e=>$event){
+    sout_school_payment_triggers($db);
+    foreach(array_diff_key(sout_cash_sources(),array_fill_keys(sout_school_payment_tables(),true)) as $t=>[$kind,$column])foreach(['i'=>'INSERT','u'=>'UPDATE','d'=>'DELETE'] as $e=>$event){
         $calls='';foreach($e==='u'?['OLD','NEW']:[$e==='d'?'OLD':'NEW'] as $ref){
             if($kind==='student')$call="CALL out_assert_student($ref.unit_id,$ref.`$column`);";
             elseif($kind==='owner')$call="CALL out_assert_owner($ref.unit_id,$ref.$column);";

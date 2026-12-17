@@ -57,9 +57,12 @@ foreach ([1,2,3] as $unit) {
     ofb_write($db,"INSERT INTO master_biaya_lain(nama,nominal,jenis_pembayaran,is_active) VALUES(?,0,'input_manual',1)",[$feeName]);
     $feeId = (int)$db->insert_id;
     [$code,$form] = wf_http($session['id'],$formPath);
-    wf_assert($code===200 && preg_match('/data-nis="'.$nis.'"[^>]*data-kelas="'.preg_quote($label,'/').'"/s',$form)===1,'Selectable with the transfer class name');
-    foreach (['other','archived','out'] as $blocked) {
-        wf_assert(!str_contains($form,'data-nis="'.$students[$blocked].'"'),'Ineligible student is excluded');
+    wf_assert($code===200 && str_contains($form,'cari_penerima.php'),'Payment form exposes scoped recipient search');
+    foreach ($students as $kind=>$number) {
+        [$lookupCode,$lookup] = wf_http($session['id'],'pembayaran/cari_penerima.php?'.http_build_query(['q'=>$number,'unit_id'=>$unit]));
+        $matches = json_decode($lookup,true,512,JSON_THROW_ON_ERROR);
+        wf_assert($lookupCode===200 && in_array($number,array_column($matches,'identity'),true),"$kind student is searchable");
+        if ($kind==='transfer') wf_assert($matches[0]['class_label']===$label,'Transfer class appears with its name');
     }
 
     $post = array_replace(wf_fields($form,'request_key'),[
@@ -68,9 +71,10 @@ foreach ([1,2,3] as $unit) {
         'uang_psb'=>'50000','uang_spp'=>'0','uang_komite'=>'0','uang_du'=>'0',
         'biaya_lain_tagihan_id'=>['master:'.$feeId],'biaya_lain_nominal'=>['125.000,50'],
     ]);
-    foreach (['other','archived','out'] as $blocked) {
-        wf_http($session['id'],$postPath,array_replace($post,['no_induk'=>$students[$blocked],'request_key'=>bin2hex(random_bytes(16))]));
-        wf_assert(!hp_one($db,'SELECT id FROM bayar WHERE NO_INDUK=?',[$students[$blocked]]),'Ineligible student cannot create a transaction');
+    foreach (['other','archived','out'] as $kind) {
+        wf_http($session['id'],$postPath,array_replace($post,['no_induk'=>$students[$kind],'request_key'=>bin2hex(random_bytes(16))]));
+        wf_assert((float)(hp_one($db,'SELECT total_jumlah FROM bayar WHERE NO_INDUK=?',[$students[$kind]])['total_jumlah'] ?? 0)===175000.50,
+            "$kind student can pay PSB and a manual registration fee");
     }
     wf_http($session['id'],$postPath,$post);
     $receipt = hp_one($db,'SELECT * FROM bayar WHERE NO_INDUK=?',[$nis]);

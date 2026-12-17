@@ -131,13 +131,16 @@ function other_fee_purchase_mode(?array $bill): string {
 function ofb_purchase_line(mysqli $db,int $paymentId,array $line): array {
     $p=hp_one($db,'SELECT * FROM bayar WHERE id=? FOR UPDATE',[$paymentId]);if(!$p)throw new DomainException('Transaksi pembelian tidak ditemukan.');
     $key='purchase:'.$paymentId.':'.$line['master_id'];
-    $bill=hp_one($db,'SELECT * FROM tagihan_biaya_lain WHERE no_induk=? AND master_biaya_lain_id=? AND occurrence_key=? FOR UPDATE',[$p['NO_INDUK'],$line['master_id'],$key]);
+    $owner = (int)($p['legacy_owner_id'] ?? 0);
+    $recipient = $owner ? 'legacy_owner_id' : 'no_induk';
+    $identity = $owner ?: $p['NO_INDUK'];
+    $bill=hp_one($db,"SELECT * FROM tagihan_biaya_lain WHERE $recipient=? AND master_biaya_lain_id=? AND occurrence_key=? FOR UPDATE",[$identity,$line['master_id'],$key]);
     $amount=ofb_money(ofb_cents($line['nominal']));$period=trim($p['BULAN'].' '.$p['TAHUN']);
     $class=trim((string)($p['kelas_rombel_snapshot']??''));if($class==='')$class=trim((string)($p['KELAS']??''));if($class==='')$class='Tidak tercatat';
     if(!$bill){
         $evidence = ['payment_id'=>$paymentId,'tariff'=>$line['tarif_referensi']??null,'rule'=>OFB_RULE_VERSION];
         if (($line['jenis_pembayaran'] ?? '') === 'input_manual') $evidence['jenis_pembayaran'] = 'input_manual';
-        ofb_write($db,"INSERT INTO tagihan_biaya_lain(master_biaya_lain_id,no_induk,master_kelas_id,nama_snapshot,nominal_tagihan,kelas_rombel_snapshot,created_by,occurrence_key,origin,obligation_period,provenance) VALUES(?,?,NULLIF(?,0),?,?,?,?,?,'purchase',?,?)",[$line['master_id'],$p['NO_INDUK'],$p['master_kelas_id']??0,$line['nama'],$amount,$class,$_SESSION['admin_id'],$key,$period,json_encode($evidence,JSON_THROW_ON_ERROR)]);
+        ofb_write($db,"INSERT INTO tagihan_biaya_lain(master_biaya_lain_id,$recipient,master_kelas_id,nama_snapshot,nominal_tagihan,kelas_rombel_snapshot,created_by,occurrence_key,origin,obligation_period,provenance) VALUES(?,?,NULLIF(?,0),?,?,?,?,?,'purchase',?,?)",[$line['master_id'],$identity,$p['master_kelas_id']??0,$line['nama'],$amount,$class,$_SESSION['admin_id'],$key,$period,json_encode($evidence,JSON_THROW_ON_ERROR)]);
         $billId=(int)$db->insert_id;ofb_audit($db,$billId,'purchase_created',[],['nominal_tagihan'=>$amount]+$evidence);
     }else{
         if (other_fee_purchase_mode($bill) !== ($line['jenis_pembayaran'] ?? 'berulang')) {

@@ -27,14 +27,14 @@ try{
    await p.setViewportSize({width:1440,height:1000});p.once('dialog',d=>d.accept());await p.locator('.spp-year-actions button').click();await p.waitForLoadState('networkidle');check((await p.locator('[data-sct-year-status]').innerText()).includes('CLOSED'),'Close year works');await dismiss(p);await p.locator('.spp-year-actions button').click();await p.waitForLoadState('networkidle');check(!(await p.locator('[data-sct-year-status]').innerText()).includes('CLOSED'),'Reopen year works');await dismiss(p);
   }
   const beforeManual=state()[item.unit+'|'+item.role];await post(c,'/master_spp.php',{csrf_token:token,aksi:'batalkan_mulai_bulan',tahun_ajaran:f.year,no_induk:item.nis,bulan:'01',tahun:'2027',_operational_unit:String(item.unit)});assert.deepEqual(state()[item.unit+'|'+item.role],beforeManual);check(true,'Stale manual cancellation changes zero');
-  await p.goto(base+'/pembayaran/form.php');const paymentDraft=await values(p.locator('#form-bayar'));
-  await p.goto(base+'/pembayaran/edit.php?id='+item.payment);const editDraft=await values(p.locator('form').filter({has:p.locator('input[name=uang_psb]')}).first());
   await p.goto(base+'/tabungan/masuk.php?student_id='+item.id);const savingsDraft=await values(p.locator('form').filter({has:p.locator('input[name=request_key]')}).first());
   await p.goto(base+'/tabungan/riwayat.php?student_id='+item.id+'&jenis=masuk&id='+item.journal+'&all_periods=1');const savingsEdit=await values(p.locator('.sw-correction-form').first());
   await p.goto(base+'/siswa/daftar.php?edit='+item.id);await dismiss(p);const studentDraft=await values(p.locator('#form-master-siswa'));
   const before=state()[item.unit+'|'+item.role];await post(c,'/siswa/daftar.php',{...studentDraft,master_kelas_id:String(item.out)});let after=state()[item.unit+'|'+item.role];check(after.siswa[0].KELAS==='OUT'&&Number(after.siswa[0].is_active)===0,'Master Siswa commits OUT');check(after.student_out_periods.length===before.student_out_periods.length+1&&after.student_out_periods.at(-1).returned_at===null,'One new OUT event');check(after.tagihan_spp.some(b=>b.status==='cancelled'&&b.out_period_id),'Future SPP cancelled');assert.deepEqual(cash(after),cash(before));check(true,'OUT preserves cash, allocations and savings');
-  await outError(c,'/pembayaran/proses.php',{...paymentDraft,aksi:'input',no_induk:item.nis,uang_spp:'1000',bulan_bayar:'11',tahun_bayar:'2026',tanggal_bayar:'2026-11-11',payment_plan:'monthly'});
-  await outError(c,'/pembayaran/proses.php',{...editDraft,aksi:'update',id:String(item.payment)});
+  await p.goto(base+'/pembayaran/form.php');
+  await p.locator('#siswa-search').fill(item.nis);
+  await p.locator('.student-search-option').filter({hasText:'NIS '+item.nis}).first().click();
+  check(await p.locator('#disp-nis').inputValue()===item.nis,'OUT student is selectable for school payment');
   await outError(c,'/tabungan/proses.php',{...savingsDraft,aksi:'masuk',student_id:String(item.id),no_induk:item.nis,nominal:'1000'});
   await outError(c,'/tabungan/proses.php',{...savingsDraft,aksi:'keluar',student_id:String(item.id),no_induk:item.nis,nominal:'1000'});
   await outError(c,'/tabungan/koreksi.php',{...savingsEdit,action:'direct_edit',reason:'QA OUT stale correction'});

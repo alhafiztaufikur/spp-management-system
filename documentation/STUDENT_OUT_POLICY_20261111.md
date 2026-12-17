@@ -1,6 +1,17 @@
 # OUT otomatis dan Master SPP, 11 November 2026
 
-## Perilaku operasional
+## Pembayaran sekolah mulai 16 Desember 2026
+
+Input Pembayaran menerima siswa OUT dan rombel khusus di unit aktif. Kasir dapat
+mencatat Biaya Lain aktif atau melunasi saldo tagihan yang masih terbuka. Pembebasan
+periode OUT, larangan transaksi tabungan siswa OUT, dan perlindungan arsip impor
+tetap berlaku.
+
+Gunakan `scripts/migrate_payment_recipients.php` untuk penyesuaian trigger pembayaran
+sekolah dan relasi rekening Legacy. Mode bawaan `preview` membaca kesiapan skema.
+Mode `apply` memakai bukti pemulihan backup dan mengubah skema saja.
+
+## Perilaku operasional saat kebijakan OUT diperkenalkan
 
 Menyimpan kelas **OUT** melalui Master Siswa mencatat keputusan keluar, menonaktifkan
 siswa dan membatalkan kewajiban yang memenuhi syarat dalam transaksi yang sama.

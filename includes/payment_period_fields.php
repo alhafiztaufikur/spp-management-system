@@ -11,8 +11,8 @@ if (!$periodEditId && ($periodMode ?? '') === 'academic') {
 $periodMode = isset($periodOptions[$periodMode ?? '']) ? $periodMode : array_key_first($periodOptions);
 ?>
 <div class="payment-period-select">
-  <label class="field-label" for="payment-period-mode">Periode Tagihan SPP &amp; Komite</label>
-  <select class="field-input field-select" id="payment-period-mode" name="payment_plan"
+  <label class="field-label" for="payment-period-mode" data-student-payment-only>Periode Tagihan SPP &amp; Komite</label>
+  <select class="field-input field-select" id="payment-period-mode" name="payment_plan" data-student-payment-only
       data-unit="<?= unit_active_id() ?>" data-edit-id="<?= (int)$periodEditId ?>"
       data-choice="<?= htmlspecialchars($periodChoice,ENT_QUOTES,'UTF-8') ?>">
     <?php foreach ($periodOptions as $value=>$label): ?>

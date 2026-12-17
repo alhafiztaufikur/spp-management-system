@@ -198,7 +198,7 @@ const paymentStudentSearchIndexes = new WeakMap();
 function paymentStudentSearchIndex(list) {
   let index = paymentStudentSearchIndexes.get(list);
   if (index) return index;
-  const fields = ['nis', 'value', 'diknas', 'nama'];
+  const fields = ['nis', 'value', 'diknas', 'accountCode', 'nama'];
   const exact = fields.map(() => new Map());
   const entries = Array.from(list.options, option => {
     fields.forEach((field, i) => {
@@ -237,9 +237,25 @@ function pilihSiswaDatalist(input, explicitOption = null) {
   const opt = paymentStudentOption(input, explicitOption);
   const form = input.closest('form');
   const previousNis = nisField.value;
+  const owner = document.getElementById('payment-legacy-owner');
+  const previousOwner = Number(owner?.value || 0);
+  const ownerId = Number(opt?.dataset.ownerId || 0);
+  if (owner) {
+    owner.value = String(ownerId);
+    nisField.hidden = ownerId > 0;
+    const code = document.getElementById('payment-account-code');
+    code.hidden = !ownerId;
+    code.value = opt?.dataset.accountCode || '';
+    const label = document.getElementById('payment-identity-label');
+    label.htmlFor = ownerId ? code.id : nisField.id;
+    label.textContent = ownerId ? 'Kode rekening' : 'No. Induk';
+    form.querySelectorAll('[data-student-payment-only]').forEach(element => { element.hidden = ownerId > 0; });
+    const history = document.getElementById('btn-lihat');
+    if (history) history.href = ownerId ? 'lihat.php?all_periods=1&owner_id='+ownerId : 'lihat.php';
+  }
 
   if (!opt) {
-    if (!previousNis) return;
+    if (!previousNis && !previousOwner) return;
     if (window.sppPublishedBilling) clearPaymentAmountsOnContextChange(true);
     nisField.value = '';
     currentPaymentStudentOption = null;
@@ -254,8 +270,8 @@ function pilihSiswaDatalist(input, explicitOption = null) {
   }
 
   const nis = opt.dataset.nis || '';
-  const changedStudent = previousNis !== nis;
-  if (input.dataset.paymentStudentSearch === '1' && !changedStudent && currentPaymentStudentOption === opt) {
+  const changedStudent = previousNis !== nis || previousOwner !== ownerId;
+  if (input.dataset.paymentStudentSearch === '1' && !ownerId && !changedStudent && currentPaymentStudentOption === opt) {
     const context = currentSppStatusContext();
     if (context && sppStatusState.contextKey === context.key &&
         (sppStatusState.pending || sppStatusState.payload?.ok)) return;
@@ -270,6 +286,18 @@ function pilihSiswaDatalist(input, explicitOption = null) {
   currentPaymentStudentOption = opt;
   document.getElementById('disp-nama').value = opt.dataset.nama || '';
   document.getElementById('disp-kelas').value = opt.dataset.kelas || '';
+  if (ownerId) {
+    const mode = document.getElementById('payment-period-mode');
+    if (mode && mode.value !== 'monthly') {
+      mode.value = 'monthly';
+      mode.dispatchEvent(new Event('change',{bubbles:true}));
+    }
+    clearPaymentDetails();
+    resetSppStatusState();
+    form?.dispatchEvent(new Event('payment:student-changed'));
+    refreshBiayaLainBillsFromServer('');
+    return;
+  }
   const newSelection = sppStatusUiReady && !window.sppEditPaymentId && changedStudent;
   if (newSelection && document.body.classList.contains('payment-input-controls') && currentSppStatusContext()) {
     paymentObligationsPrompt = { student: opt, dismissed: false };
@@ -474,12 +502,12 @@ function renderStudentSearchPanel(input, forceAll) {
 
   const query = input.value.trim().toLowerCase();
   const remote = input.hasAttribute('data-student-remote');
-  if (remote && (query.length < 2 || input.dataset.studentResults !== query)) {
+  if (remote && (query.length < 2 && input.dataset.paymentClassSelected !== '1' || input.dataset.studentResults !== query)) {
     closeStudentSearchPanel(input);
     return;
   }
   const showAll = !remote && (!!forceAll || !query || input.dataset.studentSelected === '1');
-  const usePaymentIndex = input.dataset.paymentStudentSearch === '1' && !showAll;
+  const usePaymentIndex = !remote && input.dataset.paymentStudentSearch === '1' && !showAll;
   const allOptions = usePaymentIndex ? [] : Array.from(list.options);
   const scopedOptions = remote || usePaymentIndex ? allOptions : studentSearchOptionsForClass(input, allOptions);
 
@@ -503,7 +531,7 @@ function renderStudentSearchPanel(input, forceAll) {
   if (matches.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'student-search-empty';
-    empty.textContent = query ? 'Siswa tidak ditemukan' : 'Belum ada data siswa aktif';
+    empty.textContent = input.dataset.paymentRecipientUrl ? 'Tidak ada penerima yang cocok' : query ? 'Siswa tidak ditemukan' : 'Belum ada data siswa aktif';
     panel.appendChild(empty);
     fitStudentSearchPanel(input);
     return;
@@ -535,8 +563,8 @@ function renderStudentSearchPanel(input, forceAll) {
     const name = document.createElement('strong');
     name.textContent = opt.dataset.nama || opt.textContent.trim() || opt.value || '-';
     const nis = document.createElement('small');
-    nis.textContent = 'NIS ' + (opt.dataset.nis || '-')
-      + (opt.dataset.diknas ? ' · NIS Diknas ' + opt.dataset.diknas : '');
+    nis.textContent = opt.dataset.accountCode ? 'Rekening ' + opt.dataset.accountCode
+      : 'NIS ' + (opt.dataset.nis || '-') + (opt.dataset.diknas ? ' · NIS Diknas ' + opt.dataset.diknas : '');
     const classBadge = document.createElement('span');
     classBadge.className = 'student-search-class';
     const classText = opt.dataset.kelas || '-';
@@ -962,6 +990,8 @@ function selectedStudentOption() {
   const input = document.getElementById('siswa-search');
   const list = document.getElementById('siswa-list');
   const nis = document.getElementById('disp-nis')?.value || '';
+  const owner = Number(document.getElementById('payment-legacy-owner')?.value || 0);
+  if (owner && Number(currentPaymentStudentOption?.dataset.ownerId) === owner) return currentPaymentStudentOption;
   if (!list || !nis) return null;
   if (currentPaymentStudentOption?.dataset.nis === nis && list.contains(currentPaymentStudentOption)) {
     return currentPaymentStudentOption;
@@ -2484,7 +2514,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const monthInput = document.getElementById('bulan-bayar');
         const yearInput = document.getElementById('tahun-bayar');
         const dateInput = document.getElementById('tgl-bayar');
-        if (!studentInput?.value) { showSppWarning({code:'student_missing',title:'Pilih siswa',message:'Pilih siswa dari hasil pencarian sebelum menyimpan.',target:'siswa-search'},studentInput,true);return; }
+        if (!studentInput?.value && !Number(form.elements.legacy_owner_id?.value)) { showSppWarning({code:'student_missing',title:'Pilih penerima pembayaran',message:'Pilih siswa atau pemilik rekening dari hasil pencarian.',target:'siswa-search'},studentInput,true);return; }
         if (!validatePaymentMethod(form)) return;
         if (!monthInput?.value || !/^\d{4}$/.test(yearInput?.value || '')) { showSppWarning({code:'period_missing',title:'Periksa bulan tagihan',message:'Pilih bulan dan isi tahun tagihan dengan empat angka sebelum menyimpan.',target:'tahun-bayar'},yearInput,true);return; }
         if (!dateInput?.value) { showSppWarning({code:'date_missing',title:'Tanggal bayar belum ada',message:'Pilih tanggal pembayaran sebelum menyimpan.',target:'tgl-bayar'},dateInput,true);return; }
@@ -2653,7 +2683,8 @@ async function restorePaymentDraft() {
   setValue('sistem-pembayaran', draft.sistem_pembayaran);
   setValue('catatan', draft.catatan);
   const editStudent = window.sppEditOriginal && selectedStudentOption();
-  const opt=editStudent || Array.from(document.getElementById('siswa-list')?.options || []).find(option => option.dataset.nis === draft.no_induk);
+  const opt=editStudent || Array.from(document.getElementById('siswa-list')?.options || []).find(option =>
+    Number(draft.legacy_owner_id) ? option.dataset.ownerId === String(draft.legacy_owner_id) : option.dataset.nis === draft.no_induk);
   if (opt) {
     if (!editStudent) {
       setValue('siswa-search', opt.value);
@@ -2745,7 +2776,7 @@ function biayaLainBillsForSelectedStudent() {
     const choices=opt.dataset.otherFeeChoicesLoaded==='1'?(Array.isArray(bills)?bills:[]):[...(window.sppOtherFeeMasters||[]),...(Array.isArray(bills)?bills:[])];
     const visible = new Map();
     for (const choice of choices) {
-      if (choice.historical || (opt.dataset.isGraduate === '1' && choice.optional)) continue;
+      if (choice.historical) continue;
       const key = String(choice.id);
       if (!visible.has(key)) visible.set(key, choice);
     }
@@ -2849,10 +2880,13 @@ function refreshBiayaLainOptions(selects = document.querySelectorAll('.biaya-lai
 let biayaLainBillsRequestId = 0;
 function refreshBiayaLainBillsFromServer(noInduk) {
   const url = window.sppOtherFeeBillsUrl || '';
-  if (!url || !noInduk) return;
+  const selected = selectedStudentOption();
+  const owner = Number(selected?.dataset.ownerId || 0);
+  if (!url || (!noInduk && !owner)) return;
   const requestId = ++biayaLainBillsRequestId;
   const params = new URLSearchParams({no_induk:noInduk,unit_id:String(window.sppPaymentHistoryUnit),student_id:selectedStudentOption()?.dataset.studentId||'0'});
   if (Number(window.sppEditPaymentId) > 0) params.set('edit_id', String(window.sppEditPaymentId));
+  if (owner) params.set('owner_id',String(owner));
   fetch(url + '?' + params, {
     headers: { 'Accept': 'application/json' },
     cache: 'no-store'
@@ -2862,7 +2896,7 @@ function refreshBiayaLainBillsFromServer(noInduk) {
       if (requestId !== biayaLainBillsRequestId) return;
       if (!payload.ok) throw new Error(payload.message || 'Gagal memuat tagihan biaya lain.');
       const opt = selectedStudentOption();
-      if (!opt || String(opt.dataset.nis || '') !== String(noInduk)) return;
+      if (!opt || opt !== selected || String(opt.dataset.nis || '') !== String(noInduk)) return;
       const alertEl = document.getElementById('biaya-lain-availability-alert');
       if (alertEl?.dataset.reason === 'refresh') alertEl.hidden = true;
       if (sppStatusState.payload?.obligations) delete sppStatusState.payload.obligations;
@@ -3154,7 +3188,8 @@ document.addEventListener('DOMContentLoaded', function () {
     clearTimeout(feeRefreshTimer);
     feeRefreshTimer = setTimeout(() => {
       const student = selectedStudentOption();
-      if (!document.hidden && student?.dataset.nis && (student.dataset.paymentDetailsReady === '1' || Number(window.sppEditPaymentId) > 0)) {
+      if (!document.hidden && student && (Number(student.dataset.ownerId) > 0
+        || (student.dataset.nis && (student.dataset.paymentDetailsReady === '1' || Number(window.sppEditPaymentId) > 0)))) {
         refreshBiayaLainBillsFromServer(student.dataset.nis);
       }
     }, 80);

@@ -14,6 +14,7 @@ require_once '../includes/spp_billing.php';
 require_once '../includes/komite_billing.php';
 require_once '../includes/transaction_authorization.php';
 require_once '../includes/payment_return.php';
+require_once '../includes/payment_recipient.php';
 requireRole(['admin', 'kasir']);
 if (empty($_SESSION['csrf_payment'])) $_SESSION['csrf_payment'] = bin2hex(random_bytes(32));
 
@@ -31,7 +32,11 @@ if (!empty($returnEntry['draft'])) {
 if ($id < -1000000000) { require __DIR__.'/../includes/legacy_payment_form.php'; exit; }
 if ($id <= 0) { header('Location: ' . $returnUrl); exit; }
 
-$stmt = $koneksi->prepare("SELECT p.*, s.NO_INDUK, s.NAMA, s.KELAS, s.SPP_PERBULAN FROM bayar p JOIN siswa s ON s.NO_INDUK = p.NO_INDUK AND s.unit_id=p.unit_id WHERE p.id = ?");
+[$ownerJoin,$ownerColumn,$ownerName,$ownerCode] = payment_recipient_join($koneksi,'p');
+$stmt = $koneksi->prepare("SELECT p.*,COALESCE(s.NAMA,$ownerName) NAMA,COALESCE(s.KELAS,p.KELAS) KELAS,
+    s.SPP_PERBULAN,$ownerCode owner_code FROM bayar p
+    LEFT JOIN siswa s ON s.NO_INDUK=p.NO_INDUK AND s.unit_id=p.unit_id $ownerJoin
+    WHERE p.id=? AND (s.id IS NOT NULL OR $ownerColumn IS NOT NULL)");
 $stmt->bind_param('i', $id);
 $stmt->execute();
 $d = $stmt->get_result()->fetch_assoc();
@@ -54,6 +59,10 @@ if (transaction_authorization_pending_for_payments($koneksi, [$id])) {
 if (!$returnEntry) {
     $returnContext = payment_return_create($id, unit_active_id(), [], 'lihat.php');
     $returnUrl = payment_return_url($returnContext, $id);
+}
+if (!empty($d['legacy_owner_id'])) {
+    require __DIR__.'/../includes/payment_account_edit.php';
+    exit;
 }
 if ($periodMeta = payment_period_meta($koneksi,$id)) {
     require __DIR__.'/../includes/payment_period_edit.php';

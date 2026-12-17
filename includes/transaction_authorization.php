@@ -63,7 +63,10 @@ function transaction_authorization_column_exists(mysqli $db, string $table, stri
 
 function transaction_authorization_snapshot(mysqli $db, int $paymentId): array
 {
-    $stmt = $db->prepare('SELECT b.*,s.NAMA,s.NO_induk_diknas FROM bayar b LEFT JOIN siswa s ON s.NO_INDUK=b.NO_INDUK AND s.unit_id=b.unit_id WHERE b.id=? LIMIT 1');
+    require_once __DIR__.'/payment_recipient.php';
+    [$ownerJoin,,$ownerName,$ownerCode] = payment_recipient_join($db,'b');
+    $stmt = $db->prepare("SELECT b.*,COALESCE(s.NAMA,$ownerName) NAMA,s.NO_induk_diknas,$ownerCode owner_code
+        FROM bayar b LEFT JOIN siswa s ON s.NO_INDUK=b.NO_INDUK AND s.unit_id=b.unit_id $ownerJoin WHERE b.id=? LIMIT 1");
     $stmt->bind_param('i', $paymentId);
     $stmt->execute();
     $payment = $stmt->get_result()->fetch_assoc();
@@ -71,6 +74,7 @@ function transaction_authorization_snapshot(mysqli $db, int $paymentId): array
     if (!$payment) throw new RuntimeException('Transaksi pembayaran tidak ditemukan.');
     // Immutable display context is not an editable financial field. Keep pre-migration pending hashes valid.
     unset($payment['riwayat_tahun_ajaran'],$payment['riwayat_kelas_snapshot']);
+    if (empty($payment['legacy_owner_id'])) unset($payment['legacy_owner_id'],$payment['owner_code']);
 
     $details = [];
     $relations = [
@@ -191,7 +195,7 @@ function transaction_authorization_create(mysqli $db, int $paymentId, string $ac
         if ($payloadJson === false) throw new RuntimeException('Usulan perubahan tidak dapat disimpan.');
         $payment = $snapshot['data']['payment'];
         $reference = 'TRX-' . str_pad((string)$paymentId, 6, '0', STR_PAD_LEFT);
-        $noInduk = (string)($payment['NO_INDUK'] ?? '');
+        $noInduk = mb_substr((string)($payment['NO_INDUK'] ?? $payment['owner_code'] ?? ''),0,10);
         $studentName = (string)($payment['NAMA'] ?? '');
         $stmt = $db->prepare("INSERT INTO transaksi_otorisasi (bayar_id,transaction_reference,no_induk_snapshot,student_name_snapshot,action,status,before_snapshot,snapshot_hash,proposed_payload,request_reason,requested_by) VALUES (?,?,?,?,?,'pending',?,?,?,?,?)");
         $stmt->bind_param('issssssssi', $paymentId, $reference, $noInduk, $studentName, $action, $snapshot['json'], $snapshot['hash'], $payloadJson, $reason, $requesterId);
@@ -276,7 +280,6 @@ function transaction_authorization_decide(mysqli $db, int $requestId, string $st
     if($status==='approved'){
         require_once __DIR__.'/student_out.php';
         if(($request['transaction_source']??'system')==='legacy_op'){$p=sout_rows($db,'SELECT owner_id FROM legacy_op_payments WHERE id=?',[$request['legacy_payment_id']])[0]??null;if($p)sout_assert_owner($db,(int)$p['owner_id']);}
-        else {$p=sout_rows($db,'SELECT NO_INDUK FROM bayar WHERE id=?',[$request['bayar_id']])[0]??null;if($p)sout_assert_student($db,$p['NO_INDUK']);}
     }
     if ($status === 'cancelled' && (int)$request['requested_by'] !== $deciderId) {
         throw new RuntimeException('Hanya pemohon yang dapat membatalkan permintaan.');

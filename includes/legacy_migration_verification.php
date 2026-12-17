@@ -17,6 +17,7 @@ function lmr_snapshot(mysqli $db,int $unit=0): array {
         $ctx=hash_init('sha256');$count=0;$total=0;
         $rows=$db->query($sql.' FORCE INDEX(PRIMARY)'.($unit?' WHERE unit_id='.(int)$unit:'').' ORDER BY id',MYSQLI_USE_RESULT);
         while($r=$rows->fetch_assoc()){
+            if($name==='native_payments'&&($r['legacy_owner_id']??null)===null)unset($r['legacy_owner_id']);
             if($name==='legacy_cash'){$r['items']=array_map(static fn($i)=>['column'=>$i['column'],'amount'=>$i['amount']],json_decode($r['items'],true));$total+=(int)round((float)$r['total']*100);}
             hash_update($ctx,json_encode($r,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR)."\n");$count++;
         }$rows->free();$out[$name]=['count'=>$count,'sha256'=>hash_final($ctx)];if($name==='legacy_cash')$out[$name]['total_cents']=$total;

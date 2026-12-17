@@ -36,6 +36,8 @@ function mh_return_url(mixed $token,int $unit,string $kind,int $id): ?string {
 }
 
 function mh_payment_source(mysqli $db,bool $deleted=false,int|array|null $targetId=null,bool $withTime=true): string {
+    require_once __DIR__.'/payment_recipient.php';
+    [$ownerJoin,$ownerColumn,$ownerName,$ownerCode] = payment_recipient_join($db,'p');
     // Keep the list projection small; financial details are loaded for one selected ID.
     $parts=[];$targets=$targetId===null?null:array_values(array_unique(array_map('intval',is_array($targetId)?$targetId:[$targetId])));
     $target=static function(string $prefix,callable $accept,callable $decode)use($targets):string{
@@ -45,11 +47,11 @@ function mh_payment_source(mysqli $db,bool $deleted=false,int|array|null $target
     $nativeTarget=$target(' WHERE ',static fn($id)=>$id>0,static fn($id)=>$id);
     $fullTarget=$target(' AND ',static fn($id)=>$id<0&&$id>=-1000000000,static fn($id)=>-$id);
     $opTarget=$target(' AND ',static fn($id)=>$id<-1000000000,static fn($id)=>-$id-1000000000);
-    $parts[]="SELECT p.id,p.unit_id,p.NO_INDUK,p.TGL_BYR,p.total_jumlah,p.user_id,p.KELAS,p.kelas_rombel_snapshot,p.created_at,p.updated_at,p.BULAN,p.TAHUN,p.payment_link_version,
-        s.id student_id,NULL legacy_owner_id,COALESCE(s.NAMA,'Tidak tercatat') NAMA,s.NO_induk_diknas,s.master_kelas_id current_class_id,IF(s.id IS NULL,'account','student') owner_type,'system' source_kind,
+    $parts[]="SELECT p.id,p.unit_id,COALESCE(p.NO_INDUK,$ownerCode) NO_INDUK,p.TGL_BYR,p.total_jumlah,p.user_id,p.KELAS,p.kelas_rombel_snapshot,p.created_at,p.updated_at,p.BULAN,p.TAHUN,p.payment_link_version,
+        s.id student_id,$ownerColumn legacy_owner_id,COALESCE(s.NAMA,$ownerName,'Tidak tercatat') NAMA,s.NO_induk_diknas,COALESCE(s.master_kelas_id,IF($ownerColumn IS NULL,NULL,p.master_kelas_id)) current_class_id,IF(s.id IS NULL,'account','student') owner_type,'system' source_kind,
         COALESCE(NULLIF(p.kelas_rombel_snapshot,''),NULLIF(p.KELAS,''),s.KELAS,'Tidak tercatat') kelas_transaksi,
         IF(p.TGL_BYR IS NULL,'none','datetime') time_precision,NULL imported_at,p.TGL_BYR stored_datetime,CONCAT_WS(' ',p.BULAN,p.TAHUN) evidence_period
-        FROM bayar p LEFT JOIN siswa s ON s.NO_INDUK=p.NO_INDUK AND s.unit_id=p.unit_id $nativeTarget";
+        FROM bayar p LEFT JOIN siswa s ON s.NO_INDUK=p.NO_INDUK AND s.unit_id=p.unit_id $ownerJoin $nativeTarget";
     $time=$withTime&&(lful_read_ready($db)||lop_ready($db))?payment_time_projection($db):['value'=>'p.source_date','precision'=>"IF(p.source_date IS NULL,'none','date')",'updated'=>'NULL','join'=>''];
     if(!$deleted&&lful_read_ready($db))$parts[]="SELECT -p.id,p.unit_id,s.NO_INDUK,".$time['value'].",p.total,CONCAT('legacy:',p.unit_id,':',LOWER(HEX(COALESCE(p.source_operator,'')))),p.class_snapshot,p.class_snapshot,NULL,".$time['updated'].",'','',0,s.id,NULL,s.NAMA,s.NO_induk_diknas,s.master_kelas_id,'student','legacy',p.class_snapshot,".$time['precision'].",b.completed_at,p.source_date,p.source_period
         FROM legacy_full_payments p JOIN siswa s ON s.id=p.student_id AND s.unit_id=p.unit_id JOIN legacy_full_batches b ON b.id=p.batch_id AND b.unit_id=p.unit_id ".$time['join']." WHERE b.state='completed' $fullTarget";

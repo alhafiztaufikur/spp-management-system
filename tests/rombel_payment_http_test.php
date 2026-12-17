@@ -105,7 +105,9 @@ foreach([1,2,3] as $unit){
     }
     rp_assert((float)$koneksi->query("SELECT SALDO FROM tabungan WHERE NO_INDUK='$nis'")->fetch_row()[0]===50000.0,'Custom savings deposit/withdrawal failed');
     [$code,$book]=rp_http($session['id'],'tabungan/cetak_buku.php?nis='.$nis.'&student_id='.$studentId.'&output=pdf');rp_assert($code===200&&str_starts_with($book,'%PDF'),'Custom savings book PDF failed');file_put_contents($root.'/outputs/custom-book-'.$unit.'.pdf',$book);
-    [, $html]=rp_http($session['id'],'pembayaran/form.php');rp_assert(!str_contains($html,'value="'.$nis.'"'),'Custom offered for new school payments');
+    [$lookupCode,$lookup]=rp_http($session['id'],'pembayaran/cari_penerima.php?'.http_build_query(['q'=>$nis,'unit_id'=>$unit]));
+    $recipients=json_decode($lookup,true,512,JSON_THROW_ON_ERROR);
+    rp_assert($lookupCode===200&&in_array($nis,array_column($recipients,'identity'),true),'Custom student appears in payment search');
     $koneksi->query("INSERT INTO master_biaya_lain(nama,nominal,jenis_pembayaran) VALUES('Sekali QA $suffix',100000,'tidak_berulang')");$once=(int)$koneksi->insert_id;$masterRow=$koneksi->query("SELECT * FROM master_biaya_lain WHERE id=$once")->fetch_assoc();$failed=false;
     $koneksi->begin_transaction();try{other_fee_publish($koneksi,$once,'siswa',[$studentId],other_fee_master_version($masterRow));}catch(Throwable $e){$failed=true;}finally{$koneksi->rollback();}rp_assert($failed,'Custom received academic fee publication');
     // Keep a regular student with debt and several history rows for browser checks.
@@ -125,9 +127,9 @@ foreach([1,2,3] as $unit){
     $crossUnit=$koneksi->query('SELECT id FROM master_kelas_data WHERE unit_id<>'.$unit.' AND jenis=\'reguler\' LIMIT 1')->fetch_row()[0];
     $badPost=$menuPost;$badPost['no_induk']='97'.$unit.$suffix;$badPost['master_kelas_id']=$crossUnit;rp_http($session['id'],'siswa/daftar.php',$badPost);
     rp_assert((int)$koneksi->query("SELECT COUNT(*) FROM siswa WHERE NO_INDUK='".$badPost['no_induk']."'")->fetch_row()[0]===0,'Cross-unit class accepted');
-    // Rejection of custom school payments also applies to a direct POST.
+    // A custom student can pay an active miscellaneous fee.
     $customPaymentCount=(int)$koneksi->query("SELECT COUNT(*) FROM bayar WHERE NO_INDUK='$nis'")->fetch_row()[0];$pay(125000);
-    rp_assert((int)$koneksi->query("SELECT COUNT(*) FROM bayar WHERE NO_INDUK='$nis'")->fetch_row()[0]===$customPaymentCount,'Custom direct school payment saved');
+    rp_assert((int)$koneksi->query("SELECT COUNT(*) FROM bayar WHERE NO_INDUK='$nis'")->fetch_row()[0]===$customPaymentCount+1,'Custom miscellaneous fee payment saved once');
     [, $entry]=rp_http($session['id'],'tabungan/masuk.php?nis='.$nis);rp_assert(str_contains($entry,$customName),'Savings entry missing custom label');
     [, $export]=rp_http($session['id'],'siswa/export_excel.php?kelas='.$custom['id']);rp_assert(str_contains($export,$customName),'Student export missing custom label');
     $fixture['units'][$unit]=['nis'=>$nis,'student_id'=>$studentId,'browser_nis'=>$browserNis,'browser_student_id'=>$browserId,'source_level'=>$first,'source_year_id'=>(int)$placement['tahun_ajaran_id'],'target_year_id'=>$targetYear,'target_level'=>$nextLevel,'payment_id'=>$pid,'master_id'=>$master,'custom_id'=>(int)$custom['id'],'out_id'=>$out,'du_payment_ids'=>$duPayments];

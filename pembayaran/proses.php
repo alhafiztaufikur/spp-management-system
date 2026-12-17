@@ -20,6 +20,7 @@ require_once '../includes/financial_request.php';
 require_once '../includes/payment_return.php';
 require_once '../includes/transaction_entry_date.php';
 require_once '../includes/payment_period.php';
+require_once '../includes/payment_recipient.php';
 
 $returnContext = is_string($_POST['return_context'] ?? null) ? $_POST['return_context'] : '';
 $returnPaymentId = (int)($_POST['id'] ?? 0);
@@ -293,38 +294,6 @@ function normalize_payment_method($value): string {
     return $method;
 }
 
-function validate_student_and_komite(
-    mysqli $db,
-    string $noInduk,
-    string $bulan,
-    string $tahun,
-    float $uangKomite,
-    int $excludePaymentId = 0,
-    ?string $archivedStudentAllowed = null
-): array {
-    $transferColumn = class_transfer_intake_ready($db) ? 'mk.is_transfer_intake' : '0';
-    $stmt = $db->prepare("SELECT s.NO_INDUK,s.unit_id,s.legacy_pending,s.KELAS, s.master_kelas_id, s.POMG, s.SPP_PERBULAN, s.is_active,
-        mk.tingkat, mk.kode_rombel, mk.is_placeholder, mk.legacy_kind, mk.jenis AS rombel_jenis, mk.nama_custom,
-        $transferColumn AS is_transfer_intake,
-        (SELECT ta.label FROM siswa_tahun_ajaran sta_l
-         JOIN tahun_ajaran ta ON ta.id=sta_l.tahun_ajaran_id
-         WHERE sta_l.no_induk=s.NO_INDUK AND sta_l.unit_id=s.unit_id AND sta_l.status='lulus'
-         ORDER BY ta.label DESC LIMIT 1) AS graduation_year
-        FROM siswa s LEFT JOIN master_kelas mk ON mk.id=s.master_kelas_id AND mk.unit_id=s.unit_id
-        WHERE s.NO_INDUK = ? FOR UPDATE");
-    $stmt->bind_param('s', $noInduk);
-    $stmt->execute();
-    $student = $stmt->get_result()->fetch_assoc();
-    $stmt->close();
-    if (!$student) throw new RuntimeException('Data siswa tidak ditemukan.');
-    if((int)$student['legacy_pending'])throw new RuntimeException('Siswa Legacy harus diaktifkan dan ditempatkan terlebih dahulu.');
-    $student['is_graduate'] = !empty($student['graduation_year']) || $student['legacy_kind']==='alumni';
-    if ((int)$student['is_active'] !== 1 && !$student['is_graduate'] && $noInduk !== $archivedStudentAllowed) {
-        throw new RuntimeException('Siswa yang diarsipkan tidak dapat dipakai untuk transaksi baru.');
-    }
-    return $student;
-}
-
 function payable_total(float $total, float $discount = 0, float $derivedTotal = 0): float {
     return $derivedTotal > 0 ? $derivedTotal : max(0, $total - $discount);
 }
@@ -469,7 +438,7 @@ function normalize_month_code($value) {
     return str_pad((string)$value, 2, '0', STR_PAD_LEFT);
 }
 
-function collect_biaya_lain(mysqli $koneksi, string $noInduk, int $bayarId = 0, bool $alumni = false): array {
+function collect_biaya_lain(mysqli $koneksi, string $noInduk, int $bayarId = 0): array {
     $detailIds = $_POST['biaya_lain_detail_id'] ?? [];
     $billIds = $_POST['biaya_lain_tagihan_id'] ?? [];
     $nominals = $_POST['biaya_lain_nominal'] ?? [];
@@ -507,10 +476,6 @@ function collect_biaya_lain(mysqli $koneksi, string $noInduk, int $bayarId = 0, 
         if (mb_strlen($note) > 255) $note = mb_substr($note, 0, 255);
 
         if (str_starts_with($choice, 'master:')) {
-            $existingChoice = $oldLine && $choice === 'master:'.$oldLine['master_biaya_lain_id'];
-            if ($alumni && !$existingChoice) {
-                throw new DomainException('Pilih tagihan Biaya Lain yang masih bersisa untuk alumni.');
-            }
             $lines[] = other_fee_optional_line($koneksi, $choice, $nominalInput, $note, $oldLine, $submittedByBill, $nominals[$index] ?? '');
             continue;
         }
@@ -535,6 +500,7 @@ function collect_biaya_lain(mysqli $koneksi, string $noInduk, int $bayarId = 0, 
         }
 
         if ($nominalInput <= 0) continue;
+        if ($noInduk === '') throw new DomainException('Pilih Biaya Lain yang tersedia untuk pemilik rekening.');
 
         $sameBillAsOldLine = $oldLine && (int)$oldLine['tagihan_biaya_lain_id'] === $billId;
         $bill = other_fee_bill_find($koneksi, $billId, $noInduk, true);
@@ -607,6 +573,41 @@ function calculate_payment_total(array $components, float $uangDu, float $potong
     $total = array_sum($components) + $uangDu;
     foreach ($biayaLain as $line) $total += (float)$line['nominal'];
     return max(0, $total - $potonganSpp);
+}
+
+function save_account_payment(mysqli $db, int $ownerId, string $date, string $method, string $note, int $id = 0): int {
+    $owner = payment_recipient_account($db,$ownerId,true);
+    foreach (['uang_psb','uang_spp','uang_komite','uang_du','potongan_spp','tabungan_wajib','tagihan_daftar_ulang_id'] as $field) {
+        if (parse_amount($_POST[$field] ?? 0) !== 0.0) throw new DomainException('Pilih Biaya Lain untuk pembayaran rekening.');
+    }
+    if (!empty($_POST['period_choice'])) throw new DomainException('Periode SPP hanya tersedia untuk siswa.');
+    reject_removed_payment_components($_POST);
+    $lines = collect_biaya_lain($db,'',$id);
+    if (!$lines) throw new DomainException('Isi nominal Biaya Lain sebelum menyimpan.');
+    $total = calculate_payment_total([],0,0,$lines);
+    $legacy = legacy_biaya_lain_values($lines);
+    $cash = [$date,current_operator_id(),normalize_payment_method($method),$note,$total,$total];
+    $legacyFields = [];
+    foreach ($legacy['names'] as $index=>$name) {
+        $legacyFields[] = $name;
+        $legacyFields[] = $legacy['amounts'][$index];
+    }
+    if ($id) {
+        ofb_write($db,'UPDATE bayar SET TGL_BYR=?,user_id=?,sistem_pembayaran=?,KETERANGAN=?,U_LAIN=?,total_jumlah=?,
+            LAIN_LAIN1=?,JUMLAH1=?,LAIN_LAIN2=?,JUMLAH2=?,LAIN_LAIN3=?,JUMLAH3=?,LAIN_LAIN4=?,JUMLAH4=? WHERE id=?',
+            [...$cash,...$legacyFields,$id]);
+    } else {
+        $class = $owner['master_kelas_id'] ? class_label($owner) : 'Belum ada rombel';
+        $statement = $db->prepare('INSERT INTO bayar (TGL_BYR,user_id,sistem_pembayaran,KETERANGAN,U_LAIN,total_jumlah,
+            LAIN_LAIN1,JUMLAH1,LAIN_LAIN2,JUMLAH2,LAIN_LAIN3,JUMLAH3,LAIN_LAIN4,JUMLAH4,
+            legacy_owner_id,master_kelas_id,kelas_rombel_snapshot,BULAN,TAHUN,payment_link_version)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)');
+        $values = [...$cash,...$legacyFields,$ownerId,$owner['master_kelas_id'],$class,substr($date,5,2),substr($date,0,4)];
+        $id = transaction_entry_insert($db,$date,static fn()=>$statement->execute($values));
+        $statement->close();
+    }
+    save_biaya_lain($db,$id,$lines);
+    return $id;
 }
 
 function legacy_biaya_lain_values(array $lines): array {
@@ -764,6 +765,7 @@ if ($aksi === 'input') {
     $_SESSION['payment_draft']=payment_capture_draft($_POST);
     $requestKey = (string)($_POST['request_key'] ?? '');
     $no_induk        = trim($_POST['no_induk'] ?? '');
+    $ownerId = filter_var($_POST['legacy_owner_id'] ?? '0',FILTER_VALIDATE_INT,['options'=>['min_range'=>0]]);
     $tanggal_bayar   = '';
     $bulan_bayar     = normalize_month_code($_POST['bulan_bayar'] ?? '');
     $tahun_bayar     = $_POST['tahun_bayar'] ?? date('Y');
@@ -786,7 +788,7 @@ if ($aksi === 'input') {
     $spp_action = (string)($_POST['spp_action'] ?? 'bayar');
     $payment_plan    = $_POST['payment_plan'] ?? 'monthly';
 
-    if (empty($no_induk)) {
+    if (($no_induk === '' && !$ownerId) || ($no_induk !== '' && $ownerId) || $ownerId === false) {
         $_SESSION['flash'] = payment_failure_flash(new SppPaymentException(['code'=>'student_missing','severity'=>'error',
             'title'=>'Pilih siswa','message'=>'Pilih siswa dari hasil pencarian sebelum menyimpan.','target'=>'siswa-search']), '');
         header('Location: form.php');
@@ -798,6 +800,12 @@ if ($aksi === 'input') {
     try {
         $tanggal_bayar = transaction_entry_timestamp($_POST['tanggal_bayar'] ?? null);
         financial_request_reserve($koneksi, $requestKey, 'pembayaran', (int)$_SESSION['admin_id']);
+        $plan = null;
+        if ($ownerId) {
+            $bayar_id = save_account_payment($koneksi,$ownerId,$tanggal_bayar,$sistem_pembayaran,$catatan);
+            $bulan_bayar = substr($tanggal_bayar,5,2);
+            $tahun_bayar = substr($tanggal_bayar,0,4);
+        } else {
         $usePublishedSpp = spp_billing_schema_ready($koneksi);
         if (!in_array($payment_plan,['monthly','range'],true)) throw new RuntimeException('Pilihan periode tidak valid. Muat ulang formulir.');
         if (!in_array($spp_action, ['bayar'], true)) throw new RuntimeException('Tindakan SPP tidak dikenal.');
@@ -826,14 +834,9 @@ if ($aksi === 'input') {
         validate_payment_context($tanggal_bayar, $bulan_bayar, (string)$tahun_bayar, true);
         if ($usePublishedSpp && $potongan_spp > 0.001) throw new RuntimeException('Potongan manual saat pembayaran SPP sudah tidak didukung. Atur nominal potongannya pada Master Siswa.');
         if (!$usePublishedSpp && $potongan_spp > $uang_spp) throw new RuntimeException('Potongan SPP tidak boleh melebihi pembayaran SPP.');
-        require_once __DIR__.'/../includes/student_out.php';sout_assert_student($koneksi,$no_induk);
-        $siswa_data = validate_student_and_komite($koneksi, $no_induk, $bulan_bayar, $tahun_bayar, $uang_komite);
+        $siswa_data = payment_recipient_student($koneksi,$no_induk,true);
         $no_induk = $siswa_data['NO_INDUK'];
         lb_scope_payment_student($koneksi, $no_induk, (int)$siswa_data['unit_id']);
-        if (($siswa_data['KELAS']==='CUSTOM' || class_kind($siswa_data)==='custom') && !class_is_transfer_intake($siswa_data)) {
-            throw new RuntimeException('Kelas ini belum ditandai sebagai Kelas Pindahan. Periksa pengaturannya di Master Kelas.');
-        }
-        $plan = null;
         if ($payment_plan === 'range' && $periodChoice !== '') {
             $plan = payment_period_confirmed_plan($koneksi,$_POST,$no_induk);
             $last = $plan['range']['akhir'];
@@ -866,7 +869,7 @@ if ($aksi === 'input') {
             if ($usePublishedSpp) komite_validate_spp_pair($koneksi,$no_induk,$bulan_bayar,(string)$tahun_bayar,$uang_komite,$uang_spp > .001);
         }
 
-        $biaya_lain = collect_biaya_lain($koneksi, $no_induk, alumni: $siswa_data['is_graduate']);
+        $biaya_lain = collect_biaya_lain($koneksi, $no_induk);
         $legacy_biaya_lain = legacy_biaya_lain_values($biaya_lain);
         $uang_spp = $plan ? $plan['spp_total']/100 : $uang_spp;
         $uang_komite = $plan ? $plan['komite_total']/100 : $uang_komite;
@@ -918,6 +921,7 @@ if ($aksi === 'input') {
             $stmt_du->bind_param('iisssd',$bayar_id,$du_bill_id,$no_induk,$kelas_du,$tahun_ajaran_du,$uang_du);
             $stmt_du->execute();
             $stmt_du->close();
+        }
         }
         payment_activity_record($koneksi,$bayar_id,'created',(int)$_SESSION['admin_id'],null,
             transaction_authorization_snapshot($koneksi,$bayar_id)['data'],'created:'.$bayar_id);
@@ -1011,6 +1015,11 @@ if ($aksi === 'update') {
             }
         }
 
+        if (!empty($old_bayar['legacy_owner_id'])) {
+            save_account_payment($koneksi,(int)$old_bayar['legacy_owner_id'],$tanggal_bayar,$sistem_pembayaran,$catatan,$id);
+            $bulan_bayar = $old_bayar['BULAN'];
+            $tahun_bayar = $old_bayar['TAHUN'];
+        } else {
         $oldPairKey=(string)$old_bayar['NO_INDUK'].'|'.normalize_month_code((string)$old_bayar['BULAN']).'|'.(string)$old_bayar['TAHUN'];
         $newPairKey=$no_induk.'|'.$bulan_bayar.'|'.(string)$tahun_bayar;
         $pairContexts=[$oldPairKey=>[(string)$old_bayar['NO_INDUK'],normalize_month_code((string)$old_bayar['BULAN']),(string)$old_bayar['TAHUN']],$newPairKey=>[$no_induk,$bulan_bayar,(string)$tahun_bayar]];
@@ -1031,8 +1040,7 @@ if ($aksi === 'update') {
         validate_payment_context($tanggal_bayar, $bulan_bayar, (string)$tahun_bayar);
         if ($usePublishedSpp && $potongan_spp > 0.001) throw new RuntimeException('Potongan manual saat pembayaran SPP sudah tidak didukung. Atur nominal potongannya pada Master Siswa.');
         if (!$usePublishedSpp && $potongan_spp > $uang_spp) throw new RuntimeException('Potongan SPP tidak boleh melebihi pembayaran SPP.');
-        $allowedArchived = $no_induk === $old_bayar['NO_INDUK'] ? $old_bayar['NO_INDUK'] : null;
-        $siswa_data = validate_student_and_komite($koneksi, $no_induk, $bulan_bayar, $tahun_bayar, $uang_komite, $id, $allowedArchived);
+        $siswa_data = payment_recipient_student($koneksi,$no_induk,true);
         $du_bill_id = null;
         $du_bill = null;
         $tahun_ajaran_du = '';
@@ -1088,7 +1096,7 @@ if ($aksi === 'update') {
             'kode_rombel' => $siswa_data['kode_rombel'] ?? 'BELUM',
             'is_placeholder' => $siswa_data['is_placeholder'] ?? 1,
         ]);
-        $biaya_lain = collect_biaya_lain($koneksi, $no_induk, $id, $siswa_data['is_graduate']);
+        $biaya_lain = collect_biaya_lain($koneksi, $no_induk, $id);
         // A correction of the same student's receipt keeps the class at receipt creation.
         if($no_induk===(string)$old_bayar['NO_INDUK']){
             $kelas_siswa=$old_bayar['KELAS'];
@@ -1160,6 +1168,7 @@ if ($aksi === 'update') {
             $stmt_ins_du->execute();
             $stmt_ins_du->close();
         }
+        }
 
         authorization_finish($koneksi, $authorizationRequest, $authorizationRequestId, $authorizationApproverId, $authorizationDecisionNote);
         payment_activity_record($koneksi, $id, 'edited', (int)$_SESSION['admin_id'], $activityBefore,
@@ -1209,6 +1218,7 @@ if ($aksi === 'hapus') {
         } else authorization_assert_no_pending($koneksi, $id);
         $old_bayar = find_linked_payment($koneksi, $id);
         $activityBefore = transaction_authorization_snapshot($koneksi, $id)["data"];
+        if (empty($old_bayar['legacy_owner_id'])) {
         $pairParts=[(string)$old_bayar['NO_INDUK'],normalize_month_code((string)$old_bayar['BULAN']),(string)$old_bayar['TAHUN']];
         $pairBefore=komite_pair_gap($koneksi,...$pairParts);
         $usePublishedSpp = spp_billing_schema_ready($koneksi);
@@ -1240,6 +1250,7 @@ if ($aksi === 'hapus') {
                 $id,
                 'dihapus'
             );
+        }
         }
 
         // Hapus header; FK cascade hanya akan menghapus child dengan bayar_id ini.

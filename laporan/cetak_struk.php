@@ -62,10 +62,14 @@ if ($paymentId < 0) {
     exit;
 }
 
+require_once __DIR__.'/../includes/payment_recipient.php';
+[$ownerJoin,$ownerColumn,$ownerName,$ownerCode] = payment_recipient_join($koneksi,'b');
 $stmt = $koneksi->prepare(hp_sql($koneksi, "
     SELECT
         b.*,
-        s.NAMA,
+        COALESCE(s.NAMA,$ownerName) NAMA,
+        COALESCE(s.NO_INDUK,$ownerCode) recipient_code,
+        IF($ownerColumn IS NULL,'student','account') owner_type,
         s.KELAS AS KELAS_SISWA,
         s.NO_induk_diknas,
         du.tagihan_daftar_ulang_id,
@@ -73,10 +77,11 @@ $stmt = $koneksi->prepare(hp_sql($koneksi, "
         COALESCE(du.jumlah, 0) AS uang_du,
         COALESCE(op.nama, NULLIF(b.user_id, '')) AS operator_name
     FROM bayar b
-    JOIN siswa s ON s.NO_INDUK = b.NO_INDUK AND s.unit_id=b.unit_id
+    LEFT JOIN siswa s ON s.NO_INDUK = b.NO_INDUK AND s.unit_id=b.unit_id
+    $ownerJoin
     LEFT JOIN admin op ON op.id = CAST(b.user_id AS UNSIGNED)
     LEFT JOIN bayar_du du ON du.bayar_id = b.id AND du.unit_id=b.unit_id
-    WHERE b.id = ?
+    WHERE b.id = ? AND (s.id IS NOT NULL OR $ownerColumn IS NOT NULL)
     LIMIT 1
 "));
 $stmt->bind_param('i', $paymentId);
@@ -98,7 +103,9 @@ if (!operational_role()) {
 }
 if (!payment_print_allowed($unit,$owner)) { http_response_code(403); exit('Struk terkunci: hanya pembuat awal atau Super Admin yang dapat mencetak transaksi ini.'); }
 unit_set_context($koneksi,$unit);
-if (($_SERVER['REQUEST_METHOD'] ?? '') === 'GET') lb_scope_student_read($koneksi,(string)$payment['NO_INDUK']);
+if ($payment['owner_type'] === 'student' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'GET') {
+    lb_scope_student_read($koneksi,(string)$payment['NO_INDUK']);
+}
 session_write_close();
 
 $range = payment_period_meta($koneksi,$paymentId);
@@ -113,12 +120,14 @@ if ($range) {
 $otherLines = receipt_other_fee_lines($koneksi,$paymentId);
 if ((float)$payment['potong_spp'] >= .005) $otherLines[] = ['Potongan SPP', -(float)$payment['potong_spp']];
 
-$remainingLines = payment_receipt_remaining($koneksi, $payment, singleStudent:true);
+$remainingLines = $payment['owner_type'] === 'account' ? [] : payment_receipt_remaining($koneksi,$payment,singleStudent:true);
+$payment['NO_INDUK'] = $payment['recipient_code'];
 $total = (float)$payment['total_jumlah'];
 $signer = $payment['operator_name'] ?: ($_SESSION['admin_nama'] ?? 'Bagian Keuangan');
 receipt_http_output([[
     'payment'=>$payment, 'school'=>unit_school_name((int)$payment['unit_id']),
-    'primary'=>receipt_school_primary($payment), 'remaining'=>$remainingLines, 'other'=>$otherLines,
+    'primary'=>$payment['owner_type'] === 'account' ? $otherLines : receipt_school_primary($payment),
+    'remaining'=>$remainingLines, 'other'=>$payment['owner_type'] === 'account' ? [] : $otherLines,
     'period'=>receipt_month($payment['BULAN']).' '.$payment['TAHUN'],
     'words'=>receipt_money_words($total),
     'date'=>receipt_date($payment['TGL_BYR']), 'signer'=>$signer,

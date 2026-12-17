@@ -40,7 +40,11 @@ try{
   $count=(int)hp_one($db,'SELECT COUNT(*) n FROM spp_audit_log WHERE no_induk=?',[$nis])['n'];$again=sout_transition($db,$id,$before,'out',(int)$actor['id'],'2186-12-20 10:00:00');
   $check($again['event_created']===0&&$again['cancelled']===0,'Replay changes zero');$check((int)hp_one($db,'SELECT COUNT(*) n FROM spp_audit_log WHERE no_induk=?',[$nis])['n']===$count,'Replay adds no audit');
   $reject(fn()=>sout_assert_student($db,$nis),'Server rejects OUT');$reject(fn()=>so_resolve($db,['student_id'=>$id],true),'Savings resolver rejects OUT');
-  $reject(fn()=>lf_query($db,'UPDATE bayar SET KETERANGAN=? WHERE id=?',['rejected',$payment]),'Native correction guarded');$reject(fn()=>lf_query($db,'DELETE FROM bayar WHERE id=?',[$payment]),'Native deletion guarded');$reject(fn()=>lf_query($db,'UPDATE transaksi_m SET keterangan=? WHERE id=?',['rejected',$journal]),'Savings correction guarded');
+  $db->query('SAVEPOINT school_payment_edit');
+  lf_query($db,'UPDATE bayar SET KETERANGAN=? WHERE id=?',['QA koreksi',$payment]);
+  $check(hp_one($db,'SELECT KETERANGAN FROM bayar WHERE id=?',[$payment])['KETERANGAN']==='QA koreksi','School payment corrections remain possible while OUT');
+  $db->query('ROLLBACK TO SAVEPOINT school_payment_edit');
+  $reject(fn()=>lf_query($db,'UPDATE transaksi_m SET keterangan=? WHERE id=?',['rejected',$journal]),'Savings correction guarded');
   $reject(fn()=>lf_query($db,'INSERT INTO transaksi_k(NO_INDUK,TANGGAL,MASUK,KELUAR,user_id) VALUES(?,?,0,1,?)',[$nis,'2186-11-11 10:00:00',$actor['id']]),'Savings withdrawal guarded');
   $reject(fn()=>lf_query($db,'UPDATE tagihan_spp SET status=\'open\' WHERE id=?',[$jan['id']]),'Cannot reopen OUT invoice');
   $reject(fn()=>lf_query($db,'UPDATE tabungan SET SALDO=0 WHERE NO_INDUK=?',[$nis]),'Direct savings balance correction guarded');
@@ -57,7 +61,7 @@ try{
   lf_query($db,"UPDATE siswa SET KELAS='OUT',master_kelas_id=?,is_active=0 WHERE id=?",[$outClass['id'],$id]);sout_transition($db,$id,null,'out',(int)$actor['id'],'2187-03-31 23:59:59');
   $check((int)hp_one($db,'SELECT COUNT(*) n FROM student_out_periods WHERE student_id=?',[$id])['n']===2,'Second OUT creates distinct interval');$check(hp_one($db,'SELECT first_free_month FROM student_out_periods WHERE student_id=? AND returned_at IS NULL',[$id])['first_free_month']==='2187-04-01','Month end next-month boundary');
   $check(hp_one($db,'SELECT unit_id FROM siswa WHERE id=?',[$id])['unit_id']==$unit,'Same NIS remains isolated by unit');
-  $custom=hp_one($db,"SELECT id FROM master_kelas WHERE jenis='custom' LIMIT 1");if($custom){lf_query($db,"UPDATE siswa SET KELAS='CUSTOM',master_kelas_id=? WHERE id=?",[$custom['id'],$id]);$r=sout_transition($db,$id,null,'custom',(int)$actor['id'],'2187-04-02 10:00:00');$check($r['is_active']===0,'Nonacademic reassignment is not an official return');$reject(fn()=>sout_assert_student($db,$nis),'Open OUT interval still blocks transactions');$reject(fn()=>lf_query($db,'UPDATE bayar SET KETERANGAN=? WHERE id=?',['rejected after custom',$payment]),'Database guard retains open OUT decision');}
+  $custom=hp_one($db,"SELECT id FROM master_kelas WHERE jenis='custom' LIMIT 1");if($custom){lf_query($db,"UPDATE siswa SET KELAS='CUSTOM',master_kelas_id=? WHERE id=?",[$custom['id'],$id]);$r=sout_transition($db,$id,null,'custom',(int)$actor['id'],'2187-04-02 10:00:00');$check($r['is_active']===0,'Nonacademic reassignment is not an official return');$reject(fn()=>sout_assert_student($db,$nis),'Open OUT interval still blocks savings operations');}
  }
  $check(sout_now('2186-12-31 23:59:59')->modify('first day of next month')->format('Y-m-01')==='2187-01-01','Calendar year boundary uses next month');
  unit_set_context($db,1);$_SESSION=['admin_id'=>(int)$actors['super_admin']['id'],'admin_role'=>'super_admin','admin_nama'=>$actors['super_admin']['nama'],'active_unit_id'=>1];

@@ -39,19 +39,13 @@ function payment_period_bounds(string $mode, string $choice, ?string $oldest, ?s
 
 function payment_period_student(mysqli $db, string $nis, bool $lock = false, ?string $archivedAllowed = null): array {
     if (!in_array(unit_active_id(), [1,2,3], true) || $nis === '' || strlen($nis) > 10) throw new DomainException('Pilih siswa pada unit aktif.');
-    sout_assert_student($db, $nis, $lock);
-    $transferColumn = class_transfer_intake_ready($db) ? 'm.is_transfer_intake' : '0';
     $student = lf_one($db, "SELECT s.NO_INDUK,s.is_active,s.legacy_pending,s.KELAS,s.unit_id,s.master_kelas_id,
-        m.tingkat,m.kode_rombel,m.is_placeholder,m.jenis AS rombel_jenis,$transferColumn AS is_transfer_intake,
+        m.tingkat,m.kode_rombel,m.is_placeholder,m.jenis AS rombel_jenis,
         (m.legacy_kind='alumni' OR EXISTS(SELECT 1 FROM siswa_tahun_ajaran p
             WHERE p.no_induk=s.NO_INDUK AND p.unit_id=s.unit_id AND p.status='lulus')) graduate
         FROM siswa s LEFT JOIN master_kelas m ON m.id=s.master_kelas_id AND m.unit_id=s.unit_id
         WHERE s.NO_INDUK=?".($lock ? ' FOR UPDATE' : ''), [$nis]);
-    $sameReceiptStudent = $student && $student['NO_INDUK'] === $archivedAllowed;
-    $customClass = $student && ($student['KELAS'] === 'CUSTOM' || class_kind($student) === 'custom');
-    if (!$student || (int)$student['legacy_pending'] || (!$sameReceiptStudent
-        && (($customClass && !class_is_transfer_intake($student))
-            || (!(int)$student['is_active'] && !(int)$student['graduate'])))) {
+    if (!$student || (int)$student['legacy_pending']) {
         throw new DomainException('Siswa tidak dapat menerima pembayaran SPP dan Komite.');
     }
     return $student;

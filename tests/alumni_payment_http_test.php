@@ -90,10 +90,13 @@ function alumni_test_receipts(mysqli $db, string $nis): int {
     return (int)hp_one($db,'SELECT COUNT(*) n FROM bayar WHERE NO_INDUK=?',[$nis])['n'];
 }
 
-function alumni_test_input(array $session, string $nis, bool $visible = true): array {
+function alumni_test_input(array $session, string $nis): array {
     [$status, $form] = wf_http($session['id'], 'pembayaran/form.php');
-    wf_assert($status === 200 && str_contains($form, 'data-nis="'.$nis.'"') === $visible,
-        'Alumni lookup matches payable balance');
+    [$lookupStatus,$body]=wf_http($session['id'],'pembayaran/cari_penerima.php?'.http_build_query([
+        'q'=>$nis,'unit_id'=>unit_active_id(),
+    ]));
+    wf_assert($status===200 && $lookupStatus===200 && in_array($nis,array_column(json_decode($body,true,512,JSON_THROW_ON_ERROR),'identity'),true),
+        'Alumni are searchable regardless of balance');
     $session['input'] = wf_fields($form, 'request_key');
     return $session;
 }
@@ -137,7 +140,7 @@ function alumni_test_historical_du(mysqli $db, int $actor, array $fixture): void
         'du_expected_paid'=>$balance['terbayar'],'uang_du'=>$finalBalance,
     ]);
     wf_assert(du_find_bill_by_id($db,$bill['id'])['sisa']<=.001,'Final payment settles the historical DU');
-    alumni_test_input($session,$nis,false);
+    alumni_test_input($session,$nis);
     $lastPayment=hp_one($db,'SELECT MAX(bayar_id) id FROM bayar_du WHERE tagihan_daftar_ulang_id=?',[$bill['id']]);
     wf_http($session['id'],'pembayaran/proses.php',[
         'aksi'=>'hapus','id'=>$lastPayment['id'],'csrf_token'=>$session['csrf'],'_operational_unit'=>$unit,
@@ -159,7 +162,7 @@ function alumni_test_non_monthly(mysqli $db, int $actor): void {
     wf_assert(alumni_test_receipts($db,$nis)===0,'Alumni PSB rejects overpayment');
     alumni_test_post($session,2,$nis,'07',$year,['uang_psb'=>125000]);
     wf_assert(alumni_test_receipts($db,$nis)===1,'An alumni with only PSB can pay');
-    alumni_test_input($session,$nis,false);
+    alumni_test_input($session,$nis);
 
     $name='QA alumni fee '.$nis;
     lf_query($db,"INSERT INTO master_biaya_lain(nama,nominal,jenis_pembayaran,is_active)
@@ -171,20 +174,20 @@ function alumni_test_non_monthly(mysqli $db, int $actor): void {
     $session=alumni_test_input($session,$nis);
     [$status,$body]=wf_http($session['id'],'pembayaran/biaya_lain_siswa.php?'.http_build_query(['no_induk'=>$nis,'unit_id'=>2]));
     $fees=json_decode($body,true,512,JSON_THROW_ON_ERROR);
-    wf_assert($status===200 && count($fees['rows'])===1 && (int)$fees['rows'][0]['id']===$bill,
-        'Alumni fee options contain only the issued balance');
+    wf_assert($status===200 && in_array($bill,array_column($fees['rows'],'id'),true),
+        'Alumni fee options include the issued balance');
     lf_query($db,"INSERT INTO master_biaya_lain(nama,nominal,jenis_pembayaran,is_active)
         VALUES(?,0,'input_manual',1)",[$name.' manual']);
     $optional=$db->insert_id;
     alumni_test_post($session,2,$nis,'07',$year,[
         'biaya_lain_tagihan_id'=>['master:'.$optional],'biaya_lain_nominal'=>['25000'],
     ]);
-    wf_assert(alumni_test_receipts($db,$nis)===1,'An optional purchase does not create alumni debt');
+    wf_assert(alumni_test_receipts($db,$nis)===2,'Alumni can pay a manual fee');
     alumni_test_post($session,2,$nis,'07',$year,[
         'biaya_lain_tagihan_id'=>[$bill],'biaya_lain_nominal'=>['65000'],
     ]);
-    wf_assert(alumni_test_receipts($db,$nis)===2,'An alumni with only an issued fee can pay');
-    alumni_test_input($session,$nis,false);
+    wf_assert(alumni_test_receipts($db,$nis)===3,'An alumni with an issued fee can pay');
+    alumni_test_input($session,$nis);
     echo "PASS alumni PSB and issued fees\n";
 
     $historicalYears = hp_rows($db,"SELECT id,label FROM tahun_ajaran WHERE label<?
@@ -227,13 +230,13 @@ foreach ([[1,6,false], [2,9,false], [3,12,false], [1,6,true], [2,9,true], [3,12,
     $_SESSION = ['admin_id'=>$actor, 'admin_role'=>'super_admin', 'active_unit_id'=>$unit];
     unit_set_context($db,$unit);
     ['nis'=>$nis,'du'=>$du,'year'=>$year] = alumni_test_fixture($db,$grade,du_current_academic_year(),$legacy);
-    [$code,$form] = wf_http($session['id'],'pembayaran/form.php');
-    wf_assert($code===200 && str_contains($form,'data-nis="'.$nis.'"'),'Alumni with arrears is selectable');
+    $session = alumni_test_input($session,$nis);
     if ($legacy) {
-        wf_assert(preg_match('/data-nis="'.preg_quote($nis,'/').'"[^>]*data-kelas="Alumni\d{4}"\s+data-is-graduate="1"/s',$form)===1,
-            'Imported alumni keeps the recorded class label and arrears-only controls');
+        [$lookupStatus,$lookup]=wf_http($session['id'],'pembayaran/cari_penerima.php?'.http_build_query(['q'=>$nis,'unit_id'=>$unit]));
+        $recipient=json_decode($lookup,true,512,JSON_THROW_ON_ERROR)[0] ?? [];
+        wf_assert($lookupStatus===200 && $recipient['identity']===$nis && preg_match('/^Alumni\d{4}$/D',$recipient['class_label'])===1,
+            'Imported alumni keeps the recorded class label');
     }
-    $session['input'] = wf_fields($form,'request_key');
     [$code,$body] = wf_http($session['id'],'pembayaran/status_spp.php?'.http_build_query([
         'no_induk'=>$nis,'bulan'=>'07','tahun'=>$year,'unit_id'=>$unit,'details'=>1,
     ]));
