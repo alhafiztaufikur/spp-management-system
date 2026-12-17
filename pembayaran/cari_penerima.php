@@ -11,7 +11,6 @@ if ((string)unit_active_id() !== ($_GET['unit_id'] ?? null)) { http_response_cod
 $term = is_string($_GET['q'] ?? null) ? mb_substr(trim($_GET['q']),0,100) : '';
 $classId = filter_var($_GET['class_id'] ?? 0,FILTER_VALIDATE_INT,['options'=>['min_range'=>0]]) ?: 0;
 session_write_close();
-if (mb_strlen($term) < 2 && !$classId) { echo '[]'; exit; }
 $rows = payment_recipient_search($koneksi,$term,$classId);
 foreach ($rows as &$row) {
     $row['class_label'] = $row['master_kelas_id'] ? class_label($row) : 'Belum ada rombel';

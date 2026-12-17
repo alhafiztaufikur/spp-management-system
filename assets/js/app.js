@@ -502,7 +502,7 @@ function renderStudentSearchPanel(input, forceAll) {
 
   const query = input.value.trim().toLowerCase();
   const remote = input.hasAttribute('data-student-remote');
-  if (remote && (query.length < 2 && input.dataset.paymentClassSelected !== '1' || input.dataset.studentResults !== query)) {
+  if (remote && (input.dataset.studentResults !== query || (!input.dataset.paymentRecipientUrl && query.length < 2))) {
     closeStudentSearchPanel(input);
     return;
   }

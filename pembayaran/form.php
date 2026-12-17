@@ -68,7 +68,9 @@ $noJsQuery = is_string($_GET['nojs_q'] ?? null) ? mb_substr(trim($_GET['nojs_q']
 $noJsId = filter_var($_GET['nojs_student'] ?? 0,FILTER_VALIDATE_INT) ?: 0;
 $siswa_list = [];
 if ($noJsQuery !== '' || $noJsId || $draftStudent) {
-    foreach (payment_recipient_search($koneksi,$noJsQuery,0,$noJsId ?: (int)($draftStudent['id'] ?? 0)) as $recipient) {
+    $noJsRecipients = $noJsQuery === '' && !$noJsId && $draftStudent && !$draftOwner
+        ? $draftRecipients : payment_recipient_search($koneksi,$noJsQuery,0,$noJsId ?: (int)($draftStudent['id'] ?? 0));
+    foreach ($noJsRecipients as $recipient) {
         if ($recipient['id']) $siswa_list[] = ['id'=>$recipient['id'],'NO_INDUK'=>$recipient['identity'],'NAMA'=>$recipient['name']];
     }
 }

@@ -49,37 +49,56 @@ function payment_recipient_join(mysqli $db, string $alias): array {
 function payment_recipient_search(mysqli $db, string $term, int $classId = 0, int $studentId = 0, int $ownerId = 0): array {
     $unit = unit_active_id();
     if (!in_array($unit,[1,2,3],true)) return [];
-    $students = mh_students_source($db);
     $pattern = '%'.strtr($term,['!'=>'!!','%'=>'!%','_'=>'!_']).'%';
+    $isShortSearch = mb_strlen($term) === 1;
     $c = 'COALESCE(c.tingkat,0) tingkat,c.kode_rombel,c.jenis,c.nama_custom,c.legacy_kind,c.is_placeholder';
     $classMatch = "CONCAT(COALESCE(c.tingkat,''),COALESCE(c.kode_rombel,'')) LIKE ? ESCAPE '!'
         OR c.kode_rombel LIKE ? ESCAPE '!' OR c.nama_custom LIKE ? ESCAPE '!'";
     $queries = [];
     $params = [];
     if (!$ownerId) {
+        $students = mh_students_source($db);
+        $studentRank = $isShortSearch ? "s.NAMA LIKE ? ESCAPE '!'" : '0';
+        $studentMatch = $term !== '' ? "AND (s.NAMA LIKE ? ESCAPE '!' OR s.NO_INDUK LIKE ? ESCAPE '!'
+            OR s.NO_induk_diknas LIKE ? ESCAPE '!' OR $classMatch)" : '';
         $queries[] = "SELECT s.id,0 owner_id,s.NO_INDUK identity,s.NO_induk_diknas diknas,s.NAMA name,
-            s.KELAS,$c,s.SPP_PERBULAN spp,s.POMG komite,s.master_kelas_id,
-            (SELECT MAX(t.label) FROM siswa_tahun_ajaran p JOIN tahun_ajaran t ON t.id=p.tahun_ajaran_id AND t.unit_id=p.unit_id
-             WHERE p.no_induk=s.NO_INDUK AND p.unit_id=s.unit_id AND p.status='lulus') graduation_year
+            s.KELAS,$c,s.SPP_PERBULAN spp,s.POMG komite,s.master_kelas_id,s.unit_id,($studentRank) name_match
             FROM $students s LEFT JOIN master_kelas c ON c.id=s.master_kelas_id AND c.unit_id=s.unit_id
             WHERE s.unit_id=? AND s.legacy_pending=0 AND (?=0 OR s.master_kelas_id=?)
-            AND (?=0 OR s.id=?) AND (s.NAMA LIKE ? ESCAPE '!' OR s.NO_INDUK LIKE ? ESCAPE '!'
-            OR s.NO_induk_diknas LIKE ? ESCAPE '!' OR $classMatch)";
-        array_push($params,$unit,$classId,$classId,$studentId,$studentId,...array_fill(0,6,$pattern));
+            AND (?=0 OR s.id=?) $studentMatch";
+        if ($isShortSearch) $params[] = $pattern;
+        array_push($params,$unit,$classId,$classId,$studentId,$studentId);
+        if ($term !== '') array_push($params,...array_fill(0,6,$pattern));
     }
     if (!$studentId && payment_recipient_schema_ready($db)) {
+        $accountRank = $isShortSearch ? "o.name LIKE ? ESCAPE '!'" : '0';
+        $accountMatch = $term !== '' ? "AND (o.name LIKE ? ESCAPE '!' OR o.source_identity LIKE ? ESCAPE '!' OR $classMatch)" : '';
         $queries[] = "SELECT 0 id,o.id owner_id,o.source_identity identity,NULL diknas,o.name,
-            NULL KELAS,$c,0 spp,0 komite,g.master_kelas_id,NULL graduation_year
+            NULL KELAS,$c,0 spp,0 komite,g.master_kelas_id,o.unit_id,($accountRank) name_match
             FROM legacy_op_owners o JOIN legacy_full_batches b ON b.id=o.batch_id AND b.unit_id=o.unit_id
             LEFT JOIN legacy_op_groups g ON g.id=o.group_id AND g.unit_id=o.unit_id
             LEFT JOIN master_kelas c ON c.id=g.master_kelas_id AND c.unit_id=o.unit_id
             WHERE o.unit_id=? AND o.student_id IS NULL AND b.state='completed'
-            AND (?=0 OR g.master_kelas_id=?) AND (?=0 OR o.id=?)
-            AND (o.name LIKE ? ESCAPE '!' OR o.source_identity LIKE ? ESCAPE '!' OR $classMatch)";
-        array_push($params,$unit,$classId,$classId,$ownerId,$ownerId,...array_fill(0,5,$pattern));
+            AND (?=0 OR g.master_kelas_id=?) AND (?=0 OR o.id=?) $accountMatch";
+        if ($isShortSearch) $params[] = $pattern;
+        array_push($params,$unit,$classId,$classId,$ownerId,$ownerId);
+        if ($term !== '') array_push($params,...array_fill(0,5,$pattern));
     }
     if (!$queries) return [];
-    array_push($params,$term,$term);
-    return hp_rows($db, 'SELECT * FROM ('.implode(' UNION ALL ',$queries).')
-        recipients ORDER BY (identity=? OR COALESCE(diknas,\'\')=?) DESC,name,id,owner_id LIMIT 20', $params);
+    // Resolve graduation only for the shortlist, after sorting and applying the limit.
+    $exact = $term === '' ? '0' : "(identity=? OR COALESCE(diknas,'')=?)";
+    $rank = $term === '' && !$classId ? '(id=0), ' : 'identity_match DESC, name_match DESC, ';
+    $order = $rank.'name,id,owner_id';
+    if ($term !== '') array_unshift($params,$term,$term);
+    return hp_rows($db, "WITH shortlist AS (
+        SELECT recipients.*,$exact identity_match FROM (".implode(' UNION ALL ',$queries).") recipients
+        ORDER BY $order LIMIT 20
+    )
+    SELECT r.id,r.owner_id,r.identity,r.diknas,r.name,r.KELAS,r.tingkat,r.kode_rombel,r.jenis,r.nama_custom,
+        r.legacy_kind,r.is_placeholder,r.spp,r.komite,r.master_kelas_id,
+        CASE WHEN r.id>0 THEN (
+            SELECT MAX(t.label) FROM siswa_tahun_ajaran p JOIN tahun_ajaran t ON t.id=p.tahun_ajaran_id AND t.unit_id=p.unit_id
+            WHERE p.no_induk=r.identity AND p.unit_id=r.unit_id AND p.status='lulus'
+        ) END graduation_year
+    FROM shortlist r ORDER BY $order",$params);
 }
