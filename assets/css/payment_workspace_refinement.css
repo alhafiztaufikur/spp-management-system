@@ -54,7 +54,10 @@
 body.ui-time-polish.unified-registration .layout .ph-filter-form{grid-template-columns:repeat(4,minmax(0,1fr));gap:18px;align-items:end}
 body.ui-time-polish.unified-registration .ph-filter-form .field-row{margin:0;min-width:0;font-size:13px;line-height:1.5;gap:8px}
 body.ui-time-polish.unified-registration .ph-filter-form :is(.field-input,.spp-select-trigger){box-sizing:border-box;width:100%;height:48px;min-height:48px;font-size:14px;margin:0;border-radius:10px}
-body.ui-time-polish.unified-registration .ph-filter-actions{grid-column:1/-1;border-top:1px solid var(--border);padding-top:16px;margin-top:2px;justify-content:flex-end}
+.ui-time-polish.unified-registration .ph-filter-form>.ph-filter-actions{grid-column:auto;justify-content:flex-end}
+.ui-time-polish.unified-registration .ph-filter-actions .btn{flex:none}
+.unified-registration .du-filter-export{grid-column:1/-1;border-top:1px solid var(--border);padding-top:16px;margin-top:2px}
+.unified-registration .du-filter-export .btn{min-height:43px;padding:10px 12px;font-size:12px;border-radius:10px}
 .ui-time-polish.unified-registration .ph-detail-panel{border-radius:18px}
 .ui-time-polish.unified-registration .ph-detail-body{padding:22px}
 .ui-time-polish.unified-registration .ph-detail-body>h3{font-size:20px;line-height:1.5}
